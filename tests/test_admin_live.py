@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -14,7 +15,7 @@ from pgqueue import JobStatus, PgQueue
 from pgqueue.admin import create_app, live, queries
 from pgqueue.admin.live import LiveFeed
 
-from .asgi import Client
+from .asgi import Client, first_event
 
 ACTION = {"X-PgQueue-Action": "1"}
 
@@ -180,6 +181,19 @@ async def test_feed_caches_for_polling_clients(app: PgQueue, admin: FastAPI) -> 
     feed: LiveFeed = admin.state.feed
     first = await feed.current()
     assert await feed.current() is first
+
+
+async def test_stream_sends_snapshots_as_server_sent_events(app: PgQueue, admin: FastAPI) -> None:
+    response = await first_event(admin, "/api/stream")
+
+    assert response.status == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"  # nginx must not buffer it
+    event, _, _ = response.body.partition(b"\n\n")
+    assert event.startswith(b"data: ")
+    assert "totals" in json.loads(event.removeprefix(b"data: "))
+    assert admin.state.feed.subscribers == 0  # the hang-up freed the slot
 
 
 async def test_stream_endpoint_refuses_when_full(app: PgQueue, admin: FastAPI) -> None:

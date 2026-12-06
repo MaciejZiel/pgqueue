@@ -7,6 +7,7 @@ takes a few dozen lines of the ASGI protocol.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from collections.abc import Mapping
@@ -94,3 +95,52 @@ class Client:
 
         await self.app(scope, receive, send)
         return response
+
+
+async def first_event(app: ASGIApp, path: str, within: float = 5.0) -> Response:
+    """GET an event stream, keep the first complete event and hang up."""
+    response = Response(status=0, headers={})
+    done = asyncio.Event()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"testserver")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+    }
+    requested = False
+
+    async def receive() -> Message:
+        nonlocal requested
+        if not requested:
+            requested = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await done.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            response.status = message["status"]
+            response.headers = {k.decode(): v.decode() for k, v in message["headers"]}
+        elif message["type"] == "http.response.body":
+            response.body += message.get("body", b"")
+            if b"\n\n" in response.body or not message.get("more_body", False):
+                done.set()
+
+    async def serve() -> None:
+        await app(scope, receive, send)
+
+    task = asyncio.create_task(serve())
+    try:
+        await asyncio.wait_for(done.wait(), within)
+    finally:
+        done.set()
+        await asyncio.wait_for(task, within)
+    return response

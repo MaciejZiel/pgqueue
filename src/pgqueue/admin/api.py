@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
@@ -21,14 +21,9 @@ from fastapi import (
 from fastapi import (
     Path as PathParam,
 )
-from fastapi.responses import (
-    FileResponse,
-    HTMLResponse,
-    PlainTextResponse,
-    Response,
-    StreamingResponse,
-)
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from prometheus_client import CONTENT_TYPE_LATEST
@@ -110,6 +105,16 @@ def _feed(request: Request) -> LiveFeed:
 
 Feed = Annotated[LiveFeed, Depends(_feed)]
 
+
+def _live_slot(feed: Feed) -> LiveFeed:
+    # Checked before the stream starts: once it has, the status is already 200.
+    if feed.subscribers >= feed.max_subscribers:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "too many live viewers")
+    return feed
+
+
+LiveSlot = Annotated[LiveFeed, Depends(_live_slot)]
+
 api = APIRouter(prefix="/api", dependencies=[Depends(_authenticate)])
 # Everything that changes state lives on its own router, so a read-only
 # deployment simply never mounts it: the endpoints do not exist at all.
@@ -166,33 +171,22 @@ async def get_live(feed: Feed) -> Response:
     return Response(await feed.current(), media_type="application/json")
 
 
-@api.get("/stream")
-async def stream(request: Request, feed: Feed) -> StreamingResponse:
+@api.get("/stream", response_class=EventSourceResponse)
+async def stream(feed: LiveSlot) -> AsyncIterable[ServerSentEvent]:
     """The same snapshots pushed as server-sent events, once a second."""
-
-    async def events() -> AsyncIterator[bytes]:
-        subscription = feed.subscribe()
-        try:
-            try:
-                first = await anext(subscription)
-            except TooManySubscribers:
-                # Lost a race for the last slot after the check below: ask the browser to
-                # come back later (it then gets the 503 and falls back to polling).
-                yield b"retry: 15000\n\n"
-                return
-            yield b": keep-alive\n\n" if first is None else b"data: " + first + b"\n\n"
-            async for payload in subscription:
-                yield b": keep-alive\n\n" if payload is None else b"data: " + payload + b"\n\n"
-        finally:
-            await subscription.aclose()
-
-    if feed.subscribers >= feed.max_subscribers:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "too many live viewers")
-    return StreamingResponse(
-        events(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    subscription = feed.subscribe()
+    try:
+        async for payload in subscription:
+            if payload is None:
+                yield ServerSentEvent(comment="keep-alive")
+            else:
+                yield ServerSentEvent(raw_data=payload.decode())
+    except TooManySubscribers:
+        # Lost a race for the last slot after the check in _live_slot: ask the browser
+        # to come back later (it then gets the 503 and falls back to polling).
+        yield ServerSentEvent(retry=15000)
+    finally:
+        await subscription.aclose()
 
 
 @actions.post("/jobs/{job_id}/requeue", dependencies=[Depends(_require_action_header)])
