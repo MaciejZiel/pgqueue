@@ -161,13 +161,27 @@ async def test_dashboard_page_and_assets_are_served(client: Client) -> None:
     assert "No jobs yet" not in page.text
     assert "Loading…" in page.text
 
-    # One h1, controls that are not a navigation landmark, problems right under the queues,
-    # and the latency definitions visible rather than hidden in tooltips.
+    # One h1, controls that are not a navigation landmark, the board (queues, workers, how jobs
+    # finished) first with the problems right under it, and the latency definitions visible
+    # rather than hidden in tooltips.
     assert page.text.count("<h1") == 1
     assert "<nav" not in page.text
-    assert page.text.index('id="h-queues"') < page.text.index('id="h-problems"')
-    assert page.text.index('id="h-problems"') < page.text.index('id="h-workers"')
+    assert page.text.index('id="h-queues"') < page.text.index('id="h-workers"')
+    assert page.text.index('id="h-workers"') < page.text.index('id="h-finished"')
+    assert page.text.index('id="h-finished"') < page.text.index('id="h-problems"')
     assert "due to claimed" in page.text
+    assert "in the handler" in page.text
+
+    # The fonts come from the admin itself: no request leaves for a font service.
+    assert "fonts.googleapis" not in page.text
+    for name in (
+        "saira-latin",
+        "atkinson-hyperlegible-next-latin",
+        "atkinson-hyperlegible-mono-latin",
+    ):
+        font = await client.get(f"/static/fonts/{name}.woff2")
+        assert font.status == 200, name
+        assert font.body[:4] == b"wOF2"
 
     script = await client.get("/static/dashboard.js")
     assert script.status == 200
