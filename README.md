@@ -540,7 +540,7 @@ typed payloads and the failure semantics above are explicit and covered by tests
 ```console
 $ docker compose up -d postgres         # Postgres 17 on localhost:55432
 $ uv sync --all-extras
-$ uv run pytest                          # 221 tests against the real database, under two minutes
+$ uv run pytest                          # 224 tests against the real database, under two minutes
 $ uv run ruff check . && uv run ruff format --check . && uv run mypy
 ```
 
