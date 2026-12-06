@@ -10,8 +10,7 @@ After the queue drains we check, for every job:
 
 The scenario (number of workers, their concurrency, priorities, delays and
 failure rate) is drawn from a seeded RNG, property-test style, so a failure
-is reproducible from the seed printed in the test id. Hypothesis would be the
-natural tool, but it is MPL-2.0 licensed, which this project avoids.
+is reproducible from the seed printed in the test id.
 """
 
 from __future__ import annotations
@@ -219,7 +218,8 @@ async def test_separate_worker_processes_never_share_a_job(app: PgQueue) -> None
 async def test_jobs_survive_a_worker_losing_its_database(clean_db: str) -> None:
     """Chaos: one of three workers is cut off from Postgres mid-flight.
 
-    Its in-flight jobs can neither complete nor heartbeat; their leases expire
+    Both of its connection pools (the app's and the heartbeat's) are cut, so its
+    in-flight jobs can neither complete nor heartbeat; their leases expire
     and the surviving workers' reapers hand them out again. Every job still
     ends up succeeded, and each job's attempt counter matches the executions
     that the database actually saw.
@@ -256,9 +256,18 @@ async def test_jobs_survive_a_worker_losing_its_database(clean_db: str) -> None:
 
             await wait_until(victim_busy)
             stranded = victim.in_flight
-            apps[2].pool.terminate()  # network partition: every query now fails
+            cut_at = await producer.pool.fetchval("SELECT now()")
+            # Network partition: the app's pool and the heartbeat's own connection both fail.
+            apps[2].pool.terminate()
+            assert victim._heartbeat_pool is not None
+            victim._heartbeat_pool.terminate()
 
             await wait_until(lambda: _drained(producer), within=60, interval=0.1)
+            # The victim's heartbeat was cut off too: its registry row stopped being refreshed.
+            last_seen = await producer.pool.fetchval(
+                "SELECT last_seen_at FROM pgqueue_workers WHERE id = 'w2'"
+            )
+            assert last_seen <= cut_at
 
         jobs = await producer.pool.fetch("SELECT id, status::text, attempts FROM pgqueue_jobs")
         assert {j["status"] for j in jobs} == {"succeeded"}
