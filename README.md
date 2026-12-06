@@ -1,35 +1,18 @@
-<p align="center">
-  <img src="docs/logo.svg" width="72" height="72" alt="pgqueue logo">
-</p>
+# pgqueue
 
-<h1 align="center">pgqueue</h1>
+[![CI](https://github.com/MaciejZiel/pgqueue/actions/workflows/ci.yml/badge.svg)](https://github.com/MaciejZiel/pgqueue/actions/workflows/ci.yml)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
 
-<p align="center">
-  <b>A background job queue that runs on the PostgreSQL you already have.</b>
-</p>
+If an application commits an order and then publishes "send the confirmation e-mail" to Redis,
+a crash between the two leaves an order without an e-mail, or an e-mail for an order that was
+rolled back. pgqueue keeps the job queue in the PostgreSQL database the order already lives in,
+so the job is inserted in the same transaction and exists exactly when the order does.
 
-<p align="center">
-  <a href="https://maciejzielinski.dev">Portfolio</a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/MaciejZiel/pgqueue/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/MaciejZiel/pgqueue/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-green"></a>
-  <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776ab">
-  <img alt="PostgreSQL 16, 17, 18" src="https://img.shields.io/badge/postgres-16%20%7C%2017%20%7C%2018-336791">
-  <img alt="mypy strict" src="https://img.shields.io/badge/mypy-strict-2a6db2">
-</p>
-
-<p align="center">No Redis, no RabbitMQ, no second system to operate, back up and keep consistent with your data.</p>
-
-pgqueue is a small job queue library built around one PostgreSQL feature: `SELECT … FOR UPDATE SKIP LOCKED`. It gives you typed tasks, retries
-with backoff, a dead-letter state, scheduled and cron jobs, crash recovery through leases,
-LISTEN/NOTIFY wake-ups, a dashboard and Prometheus metrics, and it lets you enqueue a job
-**in the same transaction** as the data it refers to.
-
-<p align="center">
-  <img src="docs/dashboard.png" width="860" alt="The pgqueue dashboard at desktop width, showing throughput, latency and queue depth for the demo workload">
-</p>
+It is a small asyncio library built around `SELECT … FOR UPDATE SKIP LOCKED`: typed tasks,
+retries with backoff, a dead-letter state, delayed and cron jobs, leases with crash recovery,
+LISTEN/NOTIFY wake-ups, an admin dashboard and Prometheus metrics. I wrote it to find out what
+it takes to make a Postgres queue hold up when workers crash, stall or lose the database, and
+each of those cases has a test against a real PostgreSQL.
 
 ```python
 from pydantic import BaseModel
@@ -68,13 +51,14 @@ $ pgqueue worker shop.jobs:app --queues billing,default --concurrency 32
 $ pgqueue admin --port 8080          # dashboard, JSON API and /metrics
 ```
 
+![The admin dashboard running the demo workload: headline numbers, throughput chart, queues, workers, live job feed and running jobs with their leases](docs/dashboard.png)
+
 ## Contents
 
 - [Why a queue in Postgres?](#why-a-queue-in-postgres)
 - [Features](#features)
 - [Quick start](#quick-start)
 - [The demo dashboard](#the-demo-dashboard)
-- [Self-hosting on Termux](#self-hosting-on-termux)
 - [Architecture](#architecture)
 - [Guarantees and failure semantics](#guarantees-and-failure-semantics)
 - [Benchmarks](#benchmarks)
@@ -85,18 +69,12 @@ $ pgqueue admin --port 8080          # dashboard, JSON API and /metrics
 
 ## Why a queue in Postgres?
 
-Most applications that need background jobs already have a PostgreSQL database. Adding a
-broker means another service to run, monitor and secure, and, more subtly, a **dual-write
-problem**: if you commit an order and then publish "send the confirmation e-mail" to Redis,
-a crash between the two leaves either an order without an e-mail or an e-mail for an order
-that was rolled back. Keeping the queue in the same database turns that into one atomic
-transaction.
-
-Postgres has had the primitive that makes this efficient since 9.5: `SKIP LOCKED` lets many
-workers grab different rows of the same table concurrently without blocking each other. For
-workloads of up to a few thousand jobs per second, a Postgres queue is often the simpler
-option. pgqueue is an exploration of what it takes to make one robust: leases, fencing,
-retries and crash recovery, with tests for each failure mode.
+Most applications that need background jobs already run PostgreSQL. A separate broker is one
+more service to operate, back up and secure, and it brings the dual-write problem described
+above. Postgres has had the primitive that makes a table work as a queue since 9.5: `SKIP
+LOCKED` lets many workers lock different rows of the same table at once without waiting for
+each other. For workloads up to a few thousand jobs per second that is often the simpler
+option; [When to use something else](#when-to-use-something-else) covers the rest.
 
 ## Features
 
@@ -179,7 +157,7 @@ Enqueue from anywhere (a web request handler, a script, another job):
 async with app:
     job_id = await deliver.enqueue(Webhook(url="https://…", event="invoice.paid"))
     await deliver.enqueue(Webhook(…), delay=60)                     # in a minute
-    await deliver.enqueue(Webhook(…), idempotency_key="invoice:42") # at most once
+    await deliver.enqueue(Webhook(…), idempotency_key="invoice:42") # deduplicated by key
     await deliver.enqueue_many([Webhook(…) for _ in range(10_000)]) # one INSERT
 ```
 
@@ -193,11 +171,9 @@ $ pgqueue prune --older-than-days 14      # e.g. from a nightly cron
 
 ## The demo dashboard
 
-`python -m demo` (or the Termux setup below) starts a self-contained showcase: the
+`python -m demo` starts a self-contained showcase: the
 dashboard in **read-only mode** plus a synthetic workload that keeps it alive. Everything in
 the screenshots below is real: real workers, real jobs, real PostgreSQL.
-
-![Full dashboard at desktop width](docs/dashboard.png)
 
 What is on the page:
 
@@ -208,14 +184,15 @@ What is on the page:
 - **Workers** with heartbeat age, slots in use and lease length, plus every **running job**
   with a counting-down lease.
 - A **live job feed** and the problem lists (retrying, dead, failed) with the last error.
-- Periodic (cron) schedules and a **"How it works"** explainer with a diagram.
+- Periodic (cron) schedules, and in the demo only, a **"How it works"** section with a diagram
+  (`create_app(..., explainer=True)`).
 
 Updates arrive over server-sent events (`/api/stream`) with a polling fallback
 (`/api/live`). One snapshot is computed per second and shared by all viewers, so the database
 load does not depend on how many people are watching (100 concurrent streams cost the demo
 process about 90 MB and under 3 % CPU on a laptop).
 
-<img src="docs/dashboard-mobile.png" alt="The dashboard on a narrow mobile screen" width="260">
+<img src="docs/dashboard-mobile.png" alt="The same dashboard on a 390 px wide phone screen: headline numbers in two columns above the throughput chart" width="260">
 
 The workload ([`demo/`](demo), separate from the library) is deliberately lively:
 
@@ -266,53 +243,8 @@ $ export PGQUEUE_DSN=postgresql://user:pass@127.0.0.1/pgqueue_demo
 $ python -m demo            # migrates, then serves http://127.0.0.1:8080
 ```
 
-## Self-hosting on Termux
-
-The demo runs as plain processes (no Docker) on a self-hosted server: here Termux on
-aarch64, with PostgreSQL 18 and nginx. The scripts live in [`deploy/termux/`](deploy/termux). Roughly 270 MB of RAM for
-the Python processes with the defaults (three workers).
-
-```console
-$ pkg install python postgresql nginx clang make rust libffi openssl git
-$ git clone https://github.com/MaciejZiel/pgqueue ~/pgqueue && cd ~/pgqueue
-$ deploy/termux/install.sh                                   # venv; compiles asyncpg and greenlet
-$ DEMO_DB_PASSWORD=... deploy/termux/setup-db.sh             # role + database pgqueue_demo
-$ mkdir -p ~/.config/pgqueue-demo
-$ cp deploy/termux/env.example ~/.config/pgqueue-demo/env    # then edit the password and port
-$ deploy/termux/start.sh                                     # try it by hand first
-```
-
-- **Start on boot**: copy `deploy/termux/boot/pgqueue-demo` to `~/.termux/boot/` (Termux:Boot);
-  it waits for PostgreSQL and restarts the demo if it exits. Output goes through
-  `deploy/termux/logcap.sh`, which rotates `~/.local/state/pgqueue-demo.log` at 1 MiB and keeps two
-  old files (`PGQUEUE_LOG_MAX_BYTES`, `PGQUEUE_LOG_KEEP`), so the log stays under about 3 MiB.
-- **nginx**: include `nginx-zones.conf` in the `http` block and `nginx-location.conf` in the
-  `server` block. It publishes the dashboard under `/pgqueue/`, serves the static files from
-  disk, disables buffering for the event stream, limits requests and streams per visitor
-  (keyed on `CF-Connecting-IP` behind a Cloudflare Tunnel, where every request comes from
-  `127.0.0.1`) and caps the streams in total.
-- **Security headers**: `nginx-location.conf` includes `nginx-headers.conf` in every location
-  (nginx drops inherited `add_header` lines once a location sets its own). It sends a
-  Content-Security-Policy with everything restricted to `'self'` (no inline script or style: the
-  dashboard builds its styles through the DOM, and the event stream is a same-origin
-  `EventSource`), `nosniff`, `frame-ancestors 'none'` with `X-Frame-Options: DENY`,
-  `Referrer-Policy` and `Permissions-Policy`. `tests/test_deploy.py` checks the dashboard
-  against the policy.
-- **Updating an existing deployment**: pull, restart the demo (so `PGQUEUE_ADMIN_PUBLIC` takes
-  effect), replace the server's copy of `nginx-location.conf` with the new one (it now
-  includes `nginx-headers.conf`, which must exist at the path in the `include` lines, by
-  default `~/pgqueue/deploy/termux/nginx-headers.conf`), then `nginx -t && nginx -s reload`.
-  Nothing else changes: `nginx-zones.conf` and `~/.config/pgqueue-demo/env` stay as they are.
-- **Public access**: put a Cloudflare Tunnel or Tailscale Funnel in front of nginx; the demo
-  itself only listens on `127.0.0.1`.
-- **Database**: the demo uses its own database and works with PostgreSQL 16 to 18 (CI runs the test
-  suite on all three). `setup-db.sh` creates two roles: `pgqueue_demo` owns the database, runs the
-  workload and is limited to 40 connections; `pgqueue_demo_ro` (when `DEMO_RO_PASSWORD` is set) can
-  only `SELECT`, is read-only by default and is limited to 10 connections. Put its DSN in
-  `PGQUEUE_READONLY_DSN` for the public dashboard. The script also revokes `CONNECT` on
-  `pgqueue_demo` from `PUBLIC`. On a PostgreSQL shared with other applications, do the same for
-  their databases, because every role may connect to a database by default:
-  `REVOKE CONNECT ON DATABASE other_db FROM PUBLIC;` (then grant it to that application's role).
+[`docs/self-hosting-termux.md`](docs/self-hosting-termux.md) describes how I ran the demo on an
+Android phone (Termux, PostgreSQL 18 and nginx behind a tunnel).
 
 ## Architecture
 
@@ -367,7 +299,7 @@ stateDiagram-v2
     queued --> running: claimed (lease starts, attempts + 1)
     running --> succeeded: handler returned
     running --> retrying: exception, attempts left (backoff)
-    running --> retrying: lease expired (worker crashed) — reaper
+    running --> retrying: lease expired (worker crashed), reaper
     running --> failed: PermanentError / invalid payload
     running --> dead: exception, no attempts left
     running --> queued: graceful shutdown timeout (attempt not charged)
@@ -411,7 +343,7 @@ What is guaranteed, and tested against a real Postgres:
   worker loses its lease and the job is re-run elsewhere, the late result is dropped (and
   logged).
 - **Crashed workers do not lose jobs.** Leases default to 30 s and are extended three times
-  per lease period. If a worker is SIGKILLed, loses its network or stalls its event loop,
+  per lease period, over a connection the heartbeat does not share with handlers. If a worker is SIGKILLed, loses its network or stalls its event loop,
   its jobs' leases expire and any worker's reaper returns them to `retrying` (or `dead`).
   The crashed attempt counts, because the handler may have run. A chaos test cuts a worker
   off from the database mid-flight and checks that all its jobs still succeed.
@@ -428,6 +360,7 @@ What happens when…
 |---|---|
 | handler raises | `retrying` with backoff, or `dead` after `max_attempts`; traceback kept in `last_error` |
 | handler raises `PermanentError` or the payload no longer validates | `failed` immediately |
+| a pydantic `ValidationError` from the handler's own code (say, parsing an API response) | retried like any other exception |
 | handler exceeds `timeout` | counted as a failed attempt (`TimeoutError`). For a sync handler the failure is recorded once its thread returns, so the retry never runs next to it |
 | task not registered in this worker (rolling deploy) | retried, so a newer worker can take it |
 | SIGTERM | stop claiming, finish in-flight jobs (up to `--shutdown-timeout`), then release unfinished async jobs as `queued` without charging the attempt. Sync handlers keep their lease until their thread returns |
@@ -508,7 +441,9 @@ thousands, of jobs per second, and the queue shares I/O with your application.
 the database. One event loop can keep hundreds of those in flight for the cost of one small
 connection pool, and the heartbeat and reaper run on the same loop without locks. Sync
 handlers still work: they run on a thread pool sized to the worker's concurrency, so they
-cannot block the loop that keeps their leases alive. CPU-bound work scales by running more
+cannot block the loop that keeps their leases alive. The app's connection pool is sized to the
+concurrency plus three unless `PgQueue(pool_max_size=...)` says otherwise, and the heartbeat
+has a connection of its own, so handlers that hold connections cannot starve it. CPU-bound work scales by running more
 worker processes, which is free because workers coordinate only through the database.
 
 **Leases + fencing rather than holding a transaction open.** Some Postgres queues keep the
@@ -531,8 +466,9 @@ if the migrations and the schema module ever drift apart.
 
 **Attempts are charged on claim.** If a worker dies mid-job we cannot know whether the
 side effect happened, so the attempt counts; a poison job that crashes its worker ends up
-`dead` instead of crash-looping the fleet. The exception is a graceful shutdown timeout,
-where the worker *knows* it interrupted the job and hands it back uncharged.
+`dead` instead of crash-looping the fleet. The exception is a graceful shutdown timeout for an
+async handler, where the worker *knows* it cancelled the job and hands it back uncharged. A sync
+handler cannot be cancelled, so the worker keeps its lease until the thread returns.
 
 **No leader for cron.** Every worker ticks the scheduler; row locks plus an idempotency key
 make double firing impossible, so there is no election to get wrong.
@@ -588,31 +524,28 @@ typed payloads and the failure semantics above are explicit and covered by tests
   usual access controls.
 - **No workflows** (chains, groups, job dependencies), **no per-queue rate limits** and no
   result streaming; return values are stored as JSON on the job row.
+- **Connections add up.** A worker uses up to its concurrency plus three pooled connections,
+  one for the heartbeat and one for LISTEN. Four workers at `-c 32` need about 150, more than
+  PostgreSQL's default `max_connections` of 100: set `pool_max_size` or raise the limit. A
+  transaction-mode PgBouncer does not work for the LISTEN connection.
 - **One database is one failure domain**: if Postgres is down, so is the queue (and,
   usually, the application it serves).
-
-## Tech stack
-
-| Layer | Used |
-|---|---|
-| Core | Python 3.12+, asyncpg, SQLAlchemy (asyncio), Alembic, pydantic |
-| Admin and metrics | FastAPI, uvicorn, Jinja2, prometheus-client |
-| Database | PostgreSQL 16, 17, 18 |
-| Quality | pytest, pytest-asyncio, ruff, mypy (strict) |
 
 ## Development
 
 ```console
 $ docker compose up -d postgres         # Postgres 17 on localhost:55432
 $ uv sync --all-extras
-$ uv run pytest                          # 174 tests against the real database, about a minute
+$ uv run pytest                          # 217 tests against the real database, about a minute
 $ uv run ruff check . && uv run ruff format --check . && uv run mypy
 ```
 
-Tests create their own databases (`pgqueue_test*`) on that server; set `PGQUEUE_TEST_DSN`
-to point them elsewhere and `PGQUEUE_STRESS_SEEDS=1,2,…` to run more stress scenarios. CI
-runs lint, strict mypy and the full suite against Postgres 16, 17 and 18, and builds the demo
-image.
+pgqueue needs Python 3.12 or newer. Tests create their own databases (`pgqueue_test*`) on that
+server, so the role needs `CREATEDB`; set `PGQUEUE_TEST_DSN` to point them elsewhere and
+`PGQUEUE_STRESS_SEEDS=1,2,…` to run more stress scenarios. CI runs lint, strict mypy and the
+full suite against Postgres 16, 17 and 18, runs the suite once more with every dependency at the
+lowest version `pyproject.toml` allows (`uv sync --resolution lowest-direct`), and builds the
+demo image. `uv.lock` pins the exact versions everything else uses.
 
 Project layout: `src/pgqueue` (library, CLI, admin), `tests`, `examples` (the compose demo),
 `demo` (the demo: workload, workers, read-only server), `deploy/termux`
@@ -624,5 +557,6 @@ See [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Licence
 
-[MIT](LICENSE) © 2026 Maciej Zieliński. Third-party components and their licenses are
-listed in [`3rdparty_licenses.md`](3rdparty_licenses.md).
+[MIT](LICENSE) © 2026 Maciej Zieliński ([maciejzielinski.dev](https://maciejzielinski.dev)).
+Third-party components and their licenses are listed in
+[`3rdparty_licenses.md`](3rdparty_licenses.md).
