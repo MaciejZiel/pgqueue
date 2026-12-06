@@ -18,6 +18,7 @@
     firstFeed: true,
     drawerJob: null,
     drawerReturn: null,
+    lastAt: null,
   };
   const $ = (id) => document.getElementById(id);
   const fmt = new Intl.NumberFormat();
@@ -425,14 +426,37 @@
     if (state.ticks++ % PROBLEMS_EVERY === 0) renderProblems(new Date(data.now)).catch(() => {});
   }
 
+  const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
   function setStatus(kind, text) {
     $("live-dot").className = `dot ${kind}`;
-    $("live-text").className = kind === "error" ? "error" : "";
-    $("live-text").textContent = text;
+    const label = $("live-text");
+    label.className = kind === "error" ? "error" : "";
+    // role="status" announces every change, so only write when the text differs.
+    if (label.textContent !== text) label.textContent = text;
+  }
+
+  // The figures stay on screen when the connection drops: dim them and say how old they are.
+  function connectionLost(reason) {
+    document.body.dataset.stale = "true";
+    if (state.lastAt) {
+      setStatus("error", `${reason} · last update ${clock.format(state.lastAt)}`);
+      return;
+    }
+    setStatus("error", reason);
+    // Nothing has loaded yet: replace the "Loading…" placeholders with the cause.
+    for (const cell of document.querySelectorAll("main .empty")) {
+      if (cell.dataset.placeholder !== undefined || cell.textContent === "Loading…") {
+        cell.dataset.placeholder = "";
+        cell.textContent = `No data yet: ${reason}.`;
+      }
+    }
   }
 
   function receive(data, via) {
     render(data);
+    state.lastAt = new Date();
+    delete document.body.dataset.stale;
     setStatus("live", `live, ${via}`);
   }
 
@@ -440,7 +464,7 @@
     try {
       receive(await api("api/live"), "polling");
     } catch (error) {
-      setStatus("error", `disconnected (${error.message})`);
+      connectionLost(`disconnected (${error.message})`);
     }
     if (!state.paused && !state.source) state.pollTimer = setTimeout(poll, POLL_MS);
   }
@@ -457,7 +481,7 @@
         stop();
         poll();
       } else {
-        setStatus("error", "reconnecting…");
+        connectionLost("cannot reach the server, retrying");
       }
     };
   }

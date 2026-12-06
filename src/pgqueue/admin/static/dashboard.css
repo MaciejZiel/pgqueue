@@ -157,6 +157,8 @@ a { color: var(--accent); text-underline-offset: 2px; }
 .dot.live { background: var(--succeeded); }
 .dot.error { background: var(--failed); }
 #live-text.error { color: var(--failed-text); }
+/* Connection lost: the last figures stay visible but dimmed, so they do not pass for live ones. */
+[data-stale="true"] main { opacity: 0.55; transition: opacity 200ms ease-out; }
 .nav-link { color: var(--text-2); text-decoration: none; }
 .nav-link:hover { color: var(--accent); text-decoration: underline; }
 
