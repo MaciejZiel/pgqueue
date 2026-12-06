@@ -7,46 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
-
-- `create_app(..., public=True)` (or `PGQUEUE_ADMIN_PUBLIC=1`) for instances shown to the public:
-  `/metrics` and the API docs (`/docs`, `/redoc`, `/openapi.json`) are not served. The live demo
-  uses it.
-- The demo's nginx config now answers 404 for those paths and sends a Content-Security-Policy,
-  `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Permissions-Policy`
-  (`deploy/termux/nginx-headers.conf`).
-- The dashboard no longer writes `style` attributes (bar widths are set through the DOM), so a
-  policy without `'unsafe-inline'` works.
-- The read-only dashboard shows only the last line of job errors with absolute paths removed, and
-  workers under a stable short label instead of host name and pid (API, live snapshot, metrics).
-  `WorkerOut.hostname` and `pid` are `None` there.
-- `read_only_dsn` / `PGQUEUE_READONLY_DSN`: the public dashboard can use a SELECT-only database role.
-  `deploy/termux/setup-db.sh` creates it, limits connections and revokes `CONNECT` from `PUBLIC`.
-
 ### Added
 
 - `make bench`: a reproducible benchmark with a 1/2/4/8 worker sweep, enqueue and pickup latency
   percentiles, payload sizes, repeated runs and a Celery + Valkey comparison; results, charts
   and caveats in `docs/benchmarks.md`. It replaces the earlier single-run numbers.
-- Dashboard favicon set (SVG, ICO, 32 px PNG, Apple touch icon) and `theme-color` tags; the admin app
-  answers `/favicon.ico`.
+- `bench/snapshot.py` times the dashboard's live snapshot on a table of a million finished jobs.
+- `Task.enqueue_many(..., connection=conn)` joins the caller's transaction, like `enqueue`.
+- `Task.enqueue` has overloads per payload model: mypy rejects a missing payload, a payload for
+  a task without one, and an instance of the wrong model.
 - Dashboard rebuilt: live updates over server-sent events (polling fallback), throughput
-  per second, pickup and run latency percentiles, queue depth history, workers with
-  heartbeats and leases, running jobs with lease countdowns, a live job feed and a
-  "How it works" explainer. Mobile friendly.
+  per second, pickup and run latency percentiles, queue backlog history, workers with
+  heartbeats and leases, running jobs with lease countdowns and a live job feed. Mobile
+  friendly. Favicon set and `theme-color` tags; the admin answers `/favicon.ico`.
 - Admin `read_only` mode (`create_app(read_only=True)` or `PGQUEUE_ADMIN_READ_ONLY=1`):
   endpoints that change state are not mounted and the dashboard hides the buttons.
 - `GET /api/live` and `GET /api/stream`: one shared snapshot per second, independent of
   the number of viewers; `WorkerOut.lease_seconds`.
-- `demo/`: public live demo with a synthetic workload (bursts, failures, retries, cron,
-  simulated worker crashes), bounded retention and a worker supervisor; Termux
-  self-hosting scripts in `deploy/termux/`.
+- `demo/`: a synthetic workload (bursts, failures, retries, cron, simulated worker crashes)
+  with bounded retention and a worker supervisor, run with `python -m demo`.
 - CI runs the test suite on PostgreSQL 16, 17 and 18.
+- `docs/design.md`: architecture, the claim query, failure semantics and design decisions.
 
 ### Fixed
 
+- `enqueue(..., max_attempts=0)` used the task's default without a word, and a negative value
+  failed on a database constraint. Both raise `ValueError` now.
 - Job ids outside the bigint range (`/api/jobs/{id}`, `before_id`) now answer 422 instead of 500.
-- The Termux boot script rotates its log (`logcap.sh`) instead of appending forever.
 - Workers no longer log "lost the lease" for a job that finished while its heartbeat was
   in flight.
 - The live dashboard no longer counts every finished job each second, and one stalled
@@ -76,14 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   narrow pins; `uv.lock` keeps the exact versions, and CI also runs the suite with the lowest
   allowed versions. The `admin` extra needs FastAPI 0.135 or newer.
 - `/api/stream` uses FastAPI's `EventSourceResponse` instead of a hand-written event stream.
-- Dashboard: calmer palette with readable status labels in light and dark mode, no gradients or
-  blur, keyboard support for the problem tabs, and the job details open in a modal dialog that
-  keeps focus. The "How it works" section is shown only by the demo
-  (`create_app(..., explainer=True)`). When the connection drops, the figures are dimmed and
-  the status line says when they were last updated; if the first connection fails, the tables
-  say why instead of "Loading…". Problems sit right under the queues, and narrow screens hide
-  the sparklines and show a shade where a table scrolls.
-- The Termux self-hosting notes moved from the README to `docs/self-hosting-termux.md`.
+- The dashboard sets no `style` attributes, so a Content-Security-Policy without
+  `'unsafe-inline'` works.
+- `docker compose up` runs `python -m demo`; the duplicate tasks and producer in `examples/` are
+  gone.
+- The partition chaos test cuts the heartbeat connection as well as the app's pool.
 
 ## [0.1.0] - 2026-10-13
 
