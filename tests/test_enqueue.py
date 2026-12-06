@@ -163,3 +163,21 @@ async def test_enqueue_joins_the_callers_transaction(app: PgQueue) -> None:
 
     assert await app.get_job(doomed) is None
     assert await app.get_job(kept) is not None
+
+
+async def test_enqueue_many_joins_the_callers_transaction(app: PgQueue) -> None:
+    @app.task()
+    async def send(payload: Email) -> None: ...
+
+    async with app.pool.acquire() as conn:
+        tx = conn.transaction()
+        await tx.start()
+        doomed = await send.enqueue_many([Email(to="a"), Email(to="b")], connection=conn)
+        await tx.rollback()
+
+        async with conn.transaction():
+            kept = await send.enqueue_many([Email(to="c")], connection=conn)
+
+    assert len(doomed) == 2
+    assert all([await app.get_job(job_id) is None for job_id in doomed])
+    assert [await app.get_job(job_id) is not None for job_id in kept] == [True]

@@ -159,8 +159,13 @@ class Task[M: BaseModel | None]:
         max_attempts: int | None = None,
         delay: float | timedelta | None = None,
         run_at: datetime | None = None,
+        connection: asyncpg.Connection | None = None,
     ) -> list[int]:
-        """Add many jobs in a single INSERT; returns the ids actually created."""
+        """Add many jobs in a single INSERT; returns the ids actually created.
+
+        ``connection`` works as in :meth:`enqueue`: all of the jobs commit or
+        roll back with the caller's transaction.
+        """
         at, seconds = resolve_schedule(delay, run_at)
         return await self.app.store.insert_many(
             queue=queue or self.options.queue,
@@ -171,6 +176,7 @@ class Task[M: BaseModel | None]:
             run_at=at,
             delay=seconds,
             max_attempts=max_attempts or self.options.max_attempts,
+            connection=connection,
         )
 
 

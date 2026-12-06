@@ -235,22 +235,14 @@ class JobStore:
         run_at: datetime | None,
         max_attempts: int,
         delay: float = 0.0,
+        connection: asyncpg.Connection | None = None,
     ) -> list[int]:
         """Insert many jobs in one statement; return the ids that were created."""
         keys = list(idempotency_keys) if idempotency_keys is not None else [None] * len(payloads)
         if len(keys) != len(payloads):
             raise ValueError("idempotency_keys must be as long as payloads")
-        rows = await self.pool.fetch(
-            _INSERT_MANY,
-            queue,
-            task,
-            priority,
-            run_at,
-            max_attempts,
-            list(payloads),
-            keys,
-            delay,
-        )
+        args = (queue, task, priority, run_at, max_attempts, list(payloads), keys, delay)
+        rows = await (connection or self.pool).fetch(_INSERT_MANY, *args)
         return [row["id"] for row in rows]
 
     async def claim(
