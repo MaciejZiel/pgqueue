@@ -329,6 +329,7 @@ async def test_the_public_app_is_read_only_and_explains_itself(
 
     assert page.status == 200
     assert "Public demo" in page.text
+    assert "How it works" in page.text  # the explainer is for demo visitors
     assert live.json()["read_only"] is True
     assert requeue.status in (404, 405)
     assert bulk.status in (403, 404, 405)

@@ -31,6 +31,7 @@ def build_app(settings: Settings, *, background: bool = True) -> FastAPI:
         public=True,
         banner=settings.banner,
         read_only_dsn=settings.read_only_dsn,
+        explainer=True,
     )
     inner = app.router.lifespan_context
 

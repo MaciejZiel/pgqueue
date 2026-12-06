@@ -16,6 +16,8 @@
     depth: new Map(), // queue -> recent depth samples, kept in the browser
     seenFeed: new Set(),
     firstFeed: true,
+    drawerJob: null,
+    drawerReturn: null,
   };
   const $ = (id) => document.getElementById(id);
   const fmt = new Intl.NumberFormat();
@@ -28,6 +30,7 @@
     for (const [key, value] of Object.entries(attrs)) {
       if (key === "class") node.className = value;
       else if (key === "style") Object.assign(node.style, value); // CSSOM, not a style attribute (CSP)
+      else if (key === "level") node.style.setProperty("--level", String(value)); // meter fill, 0..1
       else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
       else if (value !== null && value !== undefined) node.setAttribute(key, value);
     }
@@ -66,6 +69,7 @@
 
   function seconds(value) {
     if (value === null || value === undefined) return "–";
+    if (value === 0) return "0 s";
     if (value < 0.0095) return `${(value * 1000).toFixed(1)} ms`;
     if (value < 0.995) return `${Math.round(value * 1000)} ms`;
     if (value < 60) return `${value.toFixed(value < 10 ? 2 : 1)} s`;
@@ -87,10 +91,26 @@
     return parts.length >= 3 ? parts.slice(-2).join(":") : id;
   }
 
+  // Live tables are rebuilt every second. Keep keyboard focus on the same control
+  // (matched by data-focus-key) instead of dropping it to <body>.
+  function keepFocus(container, rebuild) {
+    const key = container.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
+    rebuild();
+    if (key) container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`)?.focus();
+  }
+
   function replaceRows(tbody, rows, colspan, emptyText) {
-    tbody.replaceChildren(
-      ...(rows.length ? rows : [el("tr", {}, el("td", { colspan, class: "empty" }, emptyText))]),
-    );
+    keepFocus(tbody, () => tbody.replaceChildren(
+      ...(rows.length ? rows : [el("tr", {}, el("td", { colspan, class: "empty" }, ...[emptyText].flat()))]),
+    ));
+  }
+
+  const jobLink = (id) => el("button", { type: "button", class: "link", "data-focus-key": `job-${id}`, onclick: () => openJob(id) }, `#${id}`);
+
+  function meter(level, label, fillClass = "") {
+    return el("div", { class: "meter" },
+      el("div", { class: "track" }, el("div", { class: `fill ${fillClass}`, level: Math.max(0, Math.min(1, level)) })),
+      el("span", { class: "label" }, label));
   }
 
   function toast(message) {
@@ -123,29 +143,33 @@
     $("kpi-running").textContent = fmt.format(t.running);
     $("kpi-retries").textContent = fmt.format(s.retries);
     $("kpi-failed").textContent = fmt.format(s.failures);
+    // Colour only numbers that need attention; a zero is not a warning.
+    $("kpi-retries").className = `value ${s.retries ? "retrying" : ""}`;
+    $("kpi-failed").className = `value ${s.failures ? "failed" : ""}`;
     const alive = data.workers.filter((w) => w.alive).length;
-    $("workers-count").textContent = `· ${alive} alive`;
+    $("workers-count").textContent = `${alive} alive`;
   }
 
   // -- throughput chart -----------------------------------------------------------------------
 
+  // Four gridline steps of 1, 2, 2.5 or 5 x 10^n (at least 1), so tick labels stay round.
   function niceMax(value) {
-    if (value <= 5) return 5;
-    const magnitude = 10 ** Math.floor(Math.log10(value));
+    const raw = Math.max(1, value / 4);
+    const magnitude = 10 ** Math.floor(Math.log10(raw));
     for (const step of [1, 2, 2.5, 5, 10]) {
-      if (value <= step * magnitude) return step * magnitude;
+      if (raw <= step * magnitude) return 4 * step * magnitude;
     }
-    return 10 * magnitude;
+    return 40 * magnitude;
   }
 
   function renderChart(points) {
     const host = $("chart");
     const width = Math.max(host.clientWidth, 280);
-    const height = host.clientHeight || 190;
+    const height = host.clientHeight || 180;
     const pad = { top: 8, right: 4, bottom: 22, left: 36 };
     const plotW = width - pad.left - pad.right;
     const plotH = height - pad.top - pad.bottom;
-    const max = niceMax(Math.max(1, ...points.map((p) => p.succeeded + p.failed)));
+    const max = niceMax(Math.max(...points.map((p) => p.succeeded + p.failed)));
     const slot = plotW / points.length;
     const barW = Math.max(1, slot * 0.78);
     const y = (v) => pad.top + plotH - (v / max) * plotH;
@@ -180,7 +204,7 @@
 
   function showTip(host, x, top, point, behind) {
     hideTip(host);
-    const tip = el("div", { class: "tooltip" }, `${behind === 0 ? "now" : `-${behind}s`}  ok ${point.succeeded}  failed ${point.failed}`);
+    const tip = el("div", { class: "tooltip" }, `${behind === 0 ? "now" : `${behind}s ago`}: ${point.succeeded} succeeded, ${point.failed} failed`);
     tip.style.left = `${(x / host.clientWidth) * 100}%`;
     tip.style.top = `${Math.max(top, 40)}px`;
     host.append(tip);
@@ -194,11 +218,11 @@
 
   function sparkline(samples) {
     const w = 200;
-    const h = 44;
+    const h = 28;
     const max = Math.max(5, ...samples);
     const step = w / (HISTORY - 1);
     const offset = (HISTORY - samples.length) * step;
-    const pts = samples.map((v, i) => [offset + i * step, h - 2 - (v / max) * (h - 6)]);
+    const pts = samples.map((v, i) => [offset + i * step, h - 2 - (v / max) * (h - 4)]);
     const line = pts.map(([px, py], i) => `${i ? "L" : "M"}${px.toFixed(1)} ${py.toFixed(1)}`).join(" ");
     const area = `${line} L${pts[pts.length - 1][0].toFixed(1)} ${h} L${pts[0][0].toFixed(1)} ${h} Z`;
     const root = svg("svg", { class: "spark", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", "aria-hidden": "true" });
@@ -207,48 +231,40 @@
   }
 
   function renderQueues(data) {
-    const cards = data.queues.map((q) => {
-      const depth = q.counts.queued + q.counts.retrying;
+    const rows = data.queues.map((q) => {
+      const waiting = q.counts.queued + q.counts.retrying;
       const history = state.depth.get(q.queue) || [];
-      history.push(depth);
+      history.push(waiting);
       if (history.length > HISTORY) history.shift();
       state.depth.set(q.queue, history);
-      return el("article", { class: "queue-card" },
-        el("header", {},
-          el("span", { class: "qname" }, q.queue),
-          el("span", { class: "depth", title: "jobs waiting" }, fmt.format(depth))),
-        sparkline(history),
-        el("div", { class: "counts" },
-          el("span", {}, "running ", el("b", {}, fmt.format(q.counts.running))),
-          el("span", { class: "retrying" }, "retrying ", el("b", {}, fmt.format(q.counts.retrying))),
-          el("span", { class: "failed" }, "dead ", el("b", {}, fmt.format(q.counts.dead + q.counts.failed))),
-          el("span", {}, "lag ", el("b", {}, seconds(q.lag_seconds)))));
+      return el("tr", {},
+        el("td", {}, el("span", { class: "queue-name" }, q.queue)),
+        num(waiting),
+        num(q.counts.running),
+        num(q.counts.retrying, "retrying"),
+        num(q.counts.dead + q.counts.failed, "failed"),
+        el("td", { class: "num" }, seconds(q.lag_seconds)),
+        el("td", {}, sparkline(history)));
     });
-    $("queues").replaceChildren(...(cards.length ? cards : [el("p", { class: "empty" }, "No jobs yet")]));
+    replaceRows($("queues"), rows, 7, ["No jobs yet. Jobs show up here once something calls ", el("code", {}, "enqueue()"), "."]);
   }
 
   // -- workers and leases ---------------------------------------------------------------------
 
   function renderWorkers(data) {
     const now = new Date(data.now);
-    const cards = data.workers.map((w) => {
-      const pct = Math.min(100, Math.round((w.in_flight / w.concurrency) * 100));
+    const rows = data.workers.map((w) => {
       const age = (now - new Date(w.last_seen_at)) / 1000;
-      return el("article", { class: `worker ${w.alive ? "" : "lost"}` },
-        el("div", { class: "top" },
-          el("span", { class: "wid", title: w.hostname ? `${w.id} · ${w.hostname} pid ${w.pid}` : w.id }, shortId(w.id)),
-          el("span", { class: "state" }, w.alive ? "alive" : "lost")),
-        el("div", { class: "meta-line" },
-          el("span", {}, `heartbeat ${age < 1.5 ? "just now" : `${age.toFixed(0)}s ago`}`),
-          el("span", {}, `lease ${w.lease_seconds}s`),
-          el("span", {}, `done ${fmt.format(w.processed)}`),
-          el("span", {}, `failed ${fmt.format(w.failed)}`),
-          el("span", {}, w.queues.join(", "))),
-        el("div", { class: "busy" },
-          el("div", { class: "track" }, el("div", { class: "fill", style: { width: `${pct}%` } })),
-          el("span", { class: "label" }, `${w.in_flight}/${w.concurrency} slots`)));
+      return el("tr", { class: w.alive ? "" : "lost" },
+        el("td", {},
+          el("span", { class: "worker-id", title: w.hostname ? `${w.id} · ${w.hostname} pid ${w.pid}` : w.id }, shortId(w.id)),
+          el("span", { class: "worker-queues" }, `${w.queues.join(", ")} · lease ${w.lease_seconds}s`)),
+        el("td", { class: `num ${w.alive ? "" : "stale"}` }, age < 1.5 ? "just now" : `${age.toFixed(0)}s ago`),
+        el("td", {}, meter(w.in_flight / w.concurrency, `${w.in_flight} of ${w.concurrency}`)),
+        num(w.processed),
+        num(w.failed, "failed"));
     });
-    $("workers").replaceChildren(...(cards.length ? cards : [el("p", { class: "empty" }, "No workers running")]));
+    replaceRows($("workers"), rows, 5, ["No worker has checked in. Start one with ", el("code", {}, "pgqueue worker yourapp.jobs:app"), "."]);
   }
 
   function renderLeases(data) {
@@ -257,20 +273,18 @@
     const rows = data.running.map((job) => {
       const left = (new Date(job.locked_until) - now) / 1000;
       const total = workerLease.get(job.locked_by) || 30;
-      const pct = Math.max(0, Math.min(100, (left / total) * 100));
+      const level = left / total;
       return el("tr", {},
-        el("td", { class: "num" }, el("button", { type: "button", class: "link", onclick: () => openJob(job.id) }, `#${job.id}`)),
+        el("td", { class: "num" }, jobLink(job.id)),
         el("td", { class: "mono" }, job.task),
         el("td", {}, el("span", { class: "chip" }, job.queue)),
         el("td", { class: "mono" }, shortId(job.locked_by)),
-        el("td", { class: "num" }, `${job.attempts}/${job.max_attempts}`),
-        el("td", { class: "num" }, seconds((now - new Date(job.started_at)) / 1000)),
-        el("td", {},
-          el("div", { class: "busy" },
-            el("div", { class: "track" }, el("div", { class: `fill lease ${pct < 35 ? "low" : ""}`, style: { width: `${pct}%` } })),
-            el("span", { class: "label" }, left > 0 ? `${left.toFixed(0)}s` : "expired"))));
+        el("td", { class: "num" }, `${job.attempts} of ${job.max_attempts}`),
+        // The snapshot's clock is read before the query, so a job claimed meanwhile looks a few ms in the future.
+        el("td", { class: "num" }, seconds(Math.max(0, (now - new Date(job.started_at)) / 1000))),
+        el("td", {}, meter(level, left > 0 ? `${left.toFixed(0)} s` : "expired", `lease ${level < 0.35 ? "low" : ""}`)));
     });
-    replaceRows($("leases"), rows, 7, "Nothing is running right now");
+    replaceRows($("leases"), rows, 7, "Nothing is running right now.");
   }
 
   // -- feed, problems, schedules ---------------------------------------------------------------
@@ -283,17 +297,20 @@
       state.seenFeed.add(key);
       const detail = item.status === "succeeded" && item.duration !== null
         ? `${seconds(item.duration)}`
-        : `attempt ${item.attempts}/${item.max_attempts}`;
+        : `attempt ${item.attempts} of ${item.max_attempts}`;
+      // A succeeded job can still carry the error of an earlier attempt: show it, but not as a failure.
+      const earlier = item.status === "succeeded" || item.status === "running";
       return el("li", { class: fresh ? "fresh" : "" },
         el("span", { class: `pill ${item.status}` }, item.status),
         el("span", { class: "what" },
-          `#${item.id} ${item.task} `, el("span", { class: "q" }, `· ${item.queue} · ${detail}`),
-          item.error ? el("span", { class: "err", title: item.error }, item.error) : null),
+          el("span", { class: "task" }, `#${item.id} ${item.task}`), " ",
+          el("span", { class: "detail" }, `${item.queue} · ${detail}`),
+          item.error ? el("span", { class: `err ${earlier ? "earlier" : ""}`, title: item.error }, earlier ? `earlier attempt: ${item.error}` : item.error) : null),
         el("span", { class: "when" }, ago(item.at, now)));
     });
     state.firstFeed = false;
     if (state.seenFeed.size > 2000) state.seenFeed = new Set([...state.seenFeed].slice(-500));
-    $("feed").replaceChildren(...(items.length ? items : [el("li", { class: "empty" }, "Waiting for jobs…")]));
+    $("feed").replaceChildren(...(items.length ? items : [el("li", { class: "empty" }, "Jobs appear here as workers start and finish them.")]));
   }
 
   function renderPeriodic(data) {
@@ -307,7 +324,7 @@
         el("td", { class: "num" }, until(p.next_run_at, now)),
         el("td", { class: "num" }, p.last_run_at ? ago(p.last_run_at, now) : "never"),
       ));
-    replaceRows($("periodic"), rows, 6, "No schedules");
+    replaceRows($("periodic"), rows, 6, ["No schedules. Add one with ", el("code", {}, '@app.periodic("*/5 * * * *")'), " on a task."]);
   }
 
   function renderTabs(data) {
@@ -321,25 +338,25 @@
     const status = state.problemStatus;
     const buttons = data.queues
       .filter((q) => q.counts[status] > 0)
-      .map((q) => el("button", { type: "button", onclick: (e) => requeueQueue(e.currentTarget, q.queue, status) },
+      .map((q) => el("button", { type: "button", "data-focus-key": `bulk-${q.queue}`, onclick: (e) => requeueQueue(e.currentTarget, q.queue, status) },
         `Requeue all ${status} in `, el("span", { class: "mono" }, q.queue), ` (${fmt.format(q.counts[status])})`));
-    $("bulk").replaceChildren(...buttons);
+    keepFocus($("bulk"), () => $("bulk").replaceChildren(...buttons));
   }
 
   async function renderProblems(now) {
     const page = await api(`api/jobs?status=${state.problemStatus}&limit=15`);
     const rows = page.jobs.map((job) =>
       el("tr", {},
-        el("td", { class: "num" }, el("button", { type: "button", class: "link", onclick: () => openJob(job.id) }, `#${job.id}`)),
+        el("td", { class: "num" }, jobLink(job.id)),
         el("td", { class: "mono" }, job.task),
         el("td", {}, el("span", { class: "chip" }, job.queue)),
-        el("td", { class: "num" }, `${job.attempts}/${job.max_attempts}`),
+        el("td", { class: "num" }, `${job.attempts} of ${job.max_attempts}`),
         el("td", {}, el("div", { class: "error-line", title: lastLine(job.last_error) }, lastLine(job.last_error))),
         el("td", { class: "num" }, job.status === "retrying" ? until(job.run_at, now) : ago(job.finished_at || job.run_at, now)),
-        READ_ONLY ? null : el("td", { class: "num act" }, el("button", { type: "button", onclick: (e) => requeueJob(e.currentTarget, job.id) },
+        READ_ONLY ? null : el("td", { class: "num act" }, el("button", { type: "button", "data-focus-key": `requeue-${job.id}`, onclick: (e) => requeueJob(e.currentTarget, job.id) },
           job.status === "retrying" ? "Run now" : "Requeue")),
       ));
-    replaceRows($("problems"), rows, READ_ONLY ? 6 : 7, "Nothing here");
+    replaceRows($("problems"), rows, READ_ONLY ? 6 : 7, `No ${state.problemStatus} jobs.`);
   }
 
   // -- actions (only in the full admin, never in a read-only deployment) -------------------------
@@ -371,12 +388,13 @@
   }
 
   async function openJob(id) {
+    state.drawerReturn = document.activeElement?.closest("section");
     let job;
     try { job = await api(`api/jobs/${id}`); } catch (error) { toast(error.message); return; }
     $("drawer-title").replaceChildren(`Job #${job.id} `, el("span", { class: `pill ${job.status}` }, job.status));
     const meta = [
       ["task", job.task], ["queue", job.queue], ["priority", job.priority],
-      ["attempts", `${job.attempts} / ${job.max_attempts}`], ["created", job.created_at],
+      ["attempts", `${job.attempts} of ${job.max_attempts}`], ["created", job.created_at],
       ["run at", job.run_at], ["started", job.started_at || "–"], ["finished", job.finished_at || "–"],
       ["worker", job.locked_by || "–"], ["idempotency key", job.idempotency_key || "–"],
     ];
@@ -384,7 +402,9 @@
     $("drawer-payload").textContent = JSON.stringify(job.payload, null, 2);
     $("drawer-result").textContent = job.result === null ? "–" : JSON.stringify(job.result, null, 2);
     $("drawer-error").textContent = job.last_error || "–";
-    $("drawer").hidden = false;
+    state.drawerJob = job.id;
+    const drawer = $("drawer");
+    if (!drawer.open) drawer.showModal(); // modal: focus stays inside, Escape closes it
     $("drawer-close").focus();
   }
 
@@ -405,12 +425,13 @@
 
   function setStatus(kind, text) {
     $("live-dot").className = `dot ${kind}`;
+    $("live-text").className = kind === "error" ? "error" : "";
     $("live-text").textContent = text;
   }
 
   function receive(data, via) {
     render(data);
-    setStatus("live", `live · ${via}`);
+    setStatus("live", `live, ${via}`);
   }
 
   async function poll() {
@@ -451,17 +472,49 @@
     if (state.paused) { stop(); setStatus("", "paused"); } else { setStatus("", "resuming…"); connect(); }
   });
 
-  document.querySelectorAll(".tabs button").forEach((button) => {
-    button.addEventListener("click", () => {
-      state.problemStatus = button.dataset.status;
-      document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
-      if (state.last) renderTabs(state.last);
-      renderProblems(state.last ? new Date(state.last.now) : new Date()).catch(() => {});
+  const tabs = [...document.querySelectorAll(".tabs [role=tab]")];
+
+  function selectTab(tab) {
+    state.problemStatus = tab.dataset.status;
+    for (const t of tabs) {
+      const selected = t === tab;
+      t.setAttribute("aria-selected", String(selected));
+      t.tabIndex = selected ? 0 : -1;
+    }
+    $("problems-panel").setAttribute("aria-labelledby", tab.id);
+    if (state.last) renderTabs(state.last);
+    renderProblems(state.last ? new Date(state.last.now) : new Date()).catch(() => {});
+  }
+
+  tabs.forEach((tab, i) => {
+    tab.addEventListener("click", () => selectTab(tab));
+    tab.addEventListener("keydown", (event) => {
+      const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      const target = tabs[(next + tabs.length) % tabs.length];
+      target.focus();
+      selectTab(target);
     });
   });
 
-  $("drawer-close").addEventListener("click", () => { $("drawer").hidden = true; });
-  document.addEventListener("keydown", (event) => { if (event.key === "Escape") $("drawer").hidden = true; });
+  const drawer = $("drawer");
+  $("drawer-close").addEventListener("click", () => drawer.close());
+  // A click on the backdrop lands on the <dialog> itself, outside its content box.
+  drawer.addEventListener("click", (event) => {
+    if (event.target !== drawer) return;
+    const box = drawer.getBoundingClientRect();
+    const inside = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+    if (!inside) drawer.close();
+  });
+  drawer.addEventListener("close", () => {
+    // The row that opened the drawer has probably been re-rendered since: find its successor,
+    // or, if the job has left that table, go back to the table's heading.
+    const button = document.querySelector(`[data-focus-key="job-${state.drawerJob}"]`);
+    const heading = state.drawerReturn?.querySelector("h2");
+    if (button) button.focus();
+    else if (heading) { heading.tabIndex = -1; heading.focus(); }
+  });
   let resizeTimer;
   window.addEventListener("resize", () => {
     clearTimeout(resizeTimer);

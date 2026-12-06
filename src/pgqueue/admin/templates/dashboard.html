@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>pgqueue · live dashboard</title>
-  <meta name="theme-color" content="#f5f6f8" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#0e1015" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1116" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="static/favicon.ico" sizes="32x32">
   <link rel="icon" href="static/favicon.svg" type="image/svg+xml">
   <link rel="icon" href="static/favicon-32x32.png" type="image/png" sizes="32x32">
@@ -17,82 +17,122 @@
   <a class="skip" href="#main">Skip to the dashboard</a>
   <header class="topbar">
     <div class="brand">
-      <span class="logo" aria-hidden="true"></span>
+      <img class="logo" src="static/favicon.svg" width="18" height="18" alt="">
       <span class="name">pgqueue</span>
       <span class="version">v{{ version }}</span>
       {% if read_only %}<span class="badge" title="No endpoint that changes state is exposed">read-only</span>{% endif %}
     </div>
     <nav class="status" aria-label="Dashboard controls">
-      <a class="nav-link" href="#how">How it works</a>
-      <span id="live-dot" class="dot" aria-hidden="true"></span>
-      <span id="live-text" role="status">connecting…</span>
-      <button id="pause" class="ghost" type="button" aria-pressed="false">Pause</button>
+      {% if explainer %}<a class="nav-link" href="#how">How it works</a>{% endif %}
+      <span class="live"><span id="live-dot" class="dot" aria-hidden="true"></span><span id="live-text" role="status">connecting…</span></span>
+      <button id="pause" type="button" aria-pressed="false">Pause</button>
     </nav>
   </header>
 
   {% if banner %}<p class="banner">{{ banner }}</p>{% endif %}
 
   <main id="main">
-    <section class="hero" aria-label="Headline numbers">
-      <div class="kpi big">
-        <span class="label">Throughput</span>
-        <span class="value" id="kpi-rate">–</span>
-        <span class="unit">jobs / second</span>
-      </div>
-      <div class="kpi">
-        <span class="label">Pickup latency</span>
-        <span class="value small" id="kpi-pickup">–</span>
-        <span class="unit">p50 / p95 · due to claimed</span>
-      </div>
-      <div class="kpi">
-        <span class="label">Run time</span>
-        <span class="value small" id="kpi-run">–</span>
-        <span class="unit">p50 / p95 · handler</span>
-      </div>
-      <div class="kpi"><span class="label">Waiting</span><span class="value" id="kpi-ready">–</span><span class="unit">queued + retrying</span></div>
-      <div class="kpi"><span class="label">Running</span><span class="value running" id="kpi-running">–</span><span class="unit">holding a lease</span></div>
-      <div class="kpi"><span class="label">Retries</span><span class="value retrying" id="kpi-retries">–</span><span class="unit">last 60 s</span></div>
-      <div class="kpi"><span class="label">Failed</span><span class="value failed" id="kpi-failed">–</span><span class="unit" id="kpi-failed-unit">last 60 s</span></div>
+    <section class="panel summary" aria-label="Headline numbers">
+      <dl class="kpis">
+        <div class="kpi">
+          <dt>Throughput</dt>
+          <dd class="value" id="kpi-rate">–</dd>
+          <dd class="unit">jobs per second</dd>
+        </div>
+        <div class="kpi" title="From the moment a job is due until a worker claims it">
+          <dt>Pickup latency</dt>
+          <dd class="value" id="kpi-pickup">–</dd>
+          <dd class="unit">p50 / p95</dd>
+        </div>
+        <div class="kpi" title="How long successful jobs ran, from claim to completion">
+          <dt>Run time</dt>
+          <dd class="value" id="kpi-run">–</dd>
+          <dd class="unit">p50 / p95</dd>
+        </div>
+        <div class="kpi">
+          <dt>Waiting</dt>
+          <dd class="value" id="kpi-ready">–</dd>
+          <dd class="unit">queued and retrying</dd>
+        </div>
+        <div class="kpi">
+          <dt>Running</dt>
+          <dd class="value" id="kpi-running">–</dd>
+          <dd class="unit">holding a lease</dd>
+        </div>
+        <div class="kpi">
+          <dt>Retries</dt>
+          <dd class="value" id="kpi-retries">–</dd>
+          <dd class="unit">last 60 s</dd>
+        </div>
+        <div class="kpi">
+          <dt>Failed</dt>
+          <dd class="value" id="kpi-failed">–</dd>
+          <dd class="unit">last 60 s</dd>
+        </div>
+      </dl>
     </section>
 
     <section class="panel" aria-labelledby="h-throughput">
       <div class="panel-head">
-        <h2 id="h-throughput">Throughput <span class="muted">· finished jobs per second, last two minutes</span></h2>
+        <h2 id="h-throughput">Throughput <span class="muted">finished jobs per second, last two minutes</span></h2>
         <div class="legend">
           <span><i class="swatch succeeded"></i>succeeded</span>
-          <span><i class="swatch failed"></i>failed / dead</span>
+          <span><i class="swatch failed"></i>failed or dead</span>
         </div>
       </div>
       <div class="chart" id="chart" role="img" aria-label="Throughput chart"></div>
     </section>
 
     <section class="panel" aria-labelledby="h-queues">
-      <div class="panel-head"><h2 id="h-queues">Queues <span class="muted">· depth over the last two minutes</span></h2></div>
-      <div class="queues" id="queues"><p class="empty">No jobs yet</p></div>
+      <div class="panel-head"><h2 id="h-queues">Queues</h2></div>
+      <div class="table-wrap">
+        <table class="queues">
+          <thead>
+            <tr>
+              <th>Queue</th><th class="num">Waiting</th><th class="num">Running</th>
+              <th class="num">Retrying</th><th class="num">Dead or failed</th>
+              <th class="num" title="Age of the oldest job that is due but not claimed yet">Lag</th>
+              <th class="spark-col">Waiting, last two minutes</th>
+            </tr>
+          </thead>
+          <tbody id="queues">
+            <tr><td colspan="7" class="empty">No jobs yet. Jobs show up here once something calls <code>enqueue()</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
     </section>
 
     <div class="grid">
       <section class="panel" aria-labelledby="h-workers">
-        <div class="panel-head"><h2 id="h-workers">Workers <span class="muted" id="workers-count"></span> <span class="muted">· heartbeats and leases</span></h2></div>
-        <div class="workers" id="workers"><p class="empty">No workers running</p></div>
+        <div class="panel-head"><h2 id="h-workers">Workers <span class="muted" id="workers-count"></span></h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Worker</th><th class="num">Heartbeat</th><th>Slots in use</th><th class="num">Done</th><th class="num">Failed</th></tr>
+            </thead>
+            <tbody id="workers">
+              <tr><td colspan="5" class="empty">No worker has checked in. Start one with <code>pgqueue worker yourapp.jobs:app</code>.</td></tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section class="panel" aria-labelledby="h-feed">
-        <div class="panel-head"><h2 id="h-feed">Live job feed</h2></div>
-        <ol class="feed" id="feed"><li class="empty">Waiting for jobs…</li></ol>
+        <div class="panel-head"><h2 id="h-feed">Live job feed <span class="muted">newest first</span></h2></div>
+        <ol class="feed" id="feed"><li class="empty">Jobs appear here as workers start and finish them.</li></ol>
       </section>
     </div>
 
     <section class="panel" aria-labelledby="h-leases">
       <div class="panel-head">
-        <h2 id="h-leases">Running jobs <span class="muted">· each one holds a lease that its worker keeps extending</span></h2>
+        <h2 id="h-leases">Running jobs <span class="muted">each holds a lease that its worker keeps extending</span></h2>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th class="num">Job</th><th>Task</th><th>Queue</th><th>Worker</th><th class="num">Attempt</th><th class="num">Running</th><th class="num">Lease left</th></tr>
+            <tr><th class="num">Job</th><th>Task</th><th>Queue</th><th>Worker</th><th class="num">Attempt</th><th class="num">Running for</th><th class="lease-col">Lease left</th></tr>
           </thead>
-          <tbody id="leases"><tr><td colspan="7" class="empty">Nothing is running right now</td></tr></tbody>
+          <tbody id="leases"><tr><td colspan="7" class="empty">Nothing is running right now.</td></tr></tbody>
         </table>
       </div>
     </section>
@@ -101,22 +141,24 @@
       <div class="panel-head">
         <h2 id="h-problems">Problems</h2>
         <div class="tabs" role="tablist" aria-label="Problem type">
-          <button type="button" role="tab" data-status="retrying" aria-selected="true">Retrying</button>
-          <button type="button" role="tab" data-status="dead" aria-selected="false">Dead</button>
-          <button type="button" role="tab" data-status="failed" aria-selected="false">Failed</button>
+          <button type="button" role="tab" id="tab-retrying" data-status="retrying" aria-selected="true" aria-controls="problems-panel">Retrying</button>
+          <button type="button" role="tab" id="tab-dead" data-status="dead" aria-selected="false" aria-controls="problems-panel" tabindex="-1">Dead</button>
+          <button type="button" role="tab" id="tab-failed" data-status="failed" aria-selected="false" aria-controls="problems-panel" tabindex="-1">Failed</button>
         </div>
       </div>
-      <div class="bulk" id="bulk"></div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th class="num">Job</th><th>Task</th><th>Queue</th><th class="num">Attempts</th>
-              <th>Last error</th><th class="num">When</th><th class="actions-col"></th>
-            </tr>
-          </thead>
-          <tbody id="problems"><tr><td colspan="7" class="empty">Nothing here</td></tr></tbody>
-        </table>
+      <div id="problems-panel" role="tabpanel" aria-labelledby="tab-retrying">
+        <div class="bulk" id="bulk"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="num">Job</th><th>Task</th><th>Queue</th><th class="num">Attempts</th>
+                <th>Last error</th><th class="num">When</th><th class="actions-col"><span class="visually-hidden">Action</span></th>
+              </tr>
+            </thead>
+            <tbody id="problems"><tr><td colspan="7" class="empty">No retrying jobs.</td></tr></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
@@ -127,16 +169,16 @@
           <thead>
             <tr><th>Name</th><th>Cron (UTC)</th><th>Task</th><th>Queue</th><th class="num">Next run</th><th class="num">Last run</th></tr>
           </thead>
-          <tbody id="periodic"><tr><td colspan="6" class="empty">No schedules</td></tr></tbody>
+          <tbody id="periodic"><tr><td colspan="6" class="empty">No schedules. Add one with <code>@app.periodic("*/5 * * * *")</code> on a task.</td></tr></tbody>
         </table>
       </div>
     </section>
-
+{% if explainer %}
     <section class="panel explainer" id="how" aria-labelledby="h-how">
       <div class="panel-head"><h2 id="h-how">How it works</h2></div>
       <p class="lede">
-        Every job is a row in one PostgreSQL table. There is no broker: Postgres is the queue,
-        and three of its features do the heavy lifting.
+        Every job is a row in one PostgreSQL table, and there is no separate broker. Workers find
+        work with <code>SKIP LOCKED</code>, keep it with leases and wake up on <code>NOTIFY</code>.
       </p>
 
       <figure class="diagram">
@@ -183,17 +225,17 @@
           <path d="M150 52 H258" class="edge" marker-end="url(#arrow)"/>
           <text x="204" y="44" class="t3">1 · INSERT</text>
           <path d="M618 38 L492 68" class="edge" marker-end="url(#arrow)"/>
-          <text x="556" y="30" class="t3" text-anchor="middle">3 · SKIP LOCKED</text>
+          <text x="566" y="26" class="t3" text-anchor="middle">3 · SKIP LOCKED</text>
           <path d="M490 150 L618 126" class="edge dashed" marker-end="url(#arrow)"/>
           <path d="M490 154 L618 200" class="edge dashed" marker-end="url(#arrow)"/>
-          <text x="545" y="178" class="t3" text-anchor="middle">2 · NOTIFY</text>
+          <text x="572" y="167" class="t3" text-anchor="middle">2 · NOTIFY</text>
           <path d="M618 244 L492 222" class="edge" marker-end="url(#arrow)"/>
           <text x="556" y="262" class="t3" text-anchor="middle">4 · heartbeat</text>
         </svg>
         <figcaption>Solid arrows are SQL statements, dashed arrows are LISTEN/NOTIFY wake-ups.</figcaption>
       </figure>
 
-      <div class="cards">
+      <div class="notes">
         <article>
           <h3>SKIP LOCKED claiming</h3>
           <p>
@@ -236,17 +278,18 @@ FROM (SELECT id FROM pgqueue_jobs
         </article>
       </div>
     </section>
+{% endif %}
   </main>
 
   <footer class="footer">
-    <span>pgqueue v{{ version }}: a job queue on the PostgreSQL you already have.</span>
+    <span>pgqueue v{{ version }}</span>
     <a href="https://github.com/MaciejZiel/pgqueue">Source on GitHub</a>
   </footer>
 
-  <aside id="drawer" class="drawer" hidden aria-labelledby="drawer-title">
+  <dialog id="drawer" class="drawer" aria-labelledby="drawer-title">
     <div class="drawer-head">
       <h2 id="drawer-title">Job</h2>
-      <button type="button" class="ghost" id="drawer-close" aria-label="Close">✕</button>
+      <button type="button" id="drawer-close">Close</button>
     </div>
     <dl id="drawer-meta" class="meta"></dl>
     <h3>Payload</h3>
@@ -255,9 +298,9 @@ FROM (SELECT id FROM pgqueue_jobs
     <pre id="drawer-result"></pre>
     <h3>Last error</h3>
     <pre id="drawer-error" class="error"></pre>
-  </aside>
+  </dialog>
 
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
   <script src="static/dashboard.js?v={{ version }}"></script>
 </body>
 </html>

@@ -155,6 +155,9 @@ async def test_dashboard_page_and_assets_are_served(client: Client) -> None:
     assert "pgqueue" in page.text
     assert "static/dashboard.js" in page.text
 
+    # An operator's dashboard has no tutorial; create_app(explainer=True) adds it.
+    assert "How it works" not in page.text
+
     script = await client.get("/static/dashboard.js")
     assert script.status == 200
     assert "X-PgQueue-Action" in script.text  # the dashboard sends the CSRF header

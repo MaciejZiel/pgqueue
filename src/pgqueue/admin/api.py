@@ -226,6 +226,7 @@ def create_app(
     banner: str | None = None,
     public: bool | None = None,
     read_only_dsn: str | None = None,
+    explainer: bool = False,
 ) -> FastAPI:
     """Build the admin application.
 
@@ -241,6 +242,8 @@ def create_app(
     ``read_only_dsn`` (default: ``PGQUEUE_READONLY_DSN``) is used instead of ``dsn``
     for a read-only app, so the public engine can connect as a role that can only SELECT.
     ``banner`` is an optional line of text shown at the top of the dashboard.
+    ``explainer`` adds a "How it works" section for visitors who do not know pgqueue
+    (the demo turns it on; operators do not need it).
 
     ``public`` (default: ``PGQUEUE_ADMIN_PUBLIC``) is for an instance shown to anyone on
     the internet: ``/metrics`` (worker ids, queue names, failure counts) and the API docs
@@ -295,7 +298,12 @@ def create_app(
         return templates.TemplateResponse(
             request,
             "dashboard.html",
-            {"version": __version__, "read_only": read_only, "banner": banner},
+            {
+                "version": __version__,
+                "read_only": read_only,
+                "banner": banner,
+                "explainer": explainer,
+            },
         )
 
     if not public:
