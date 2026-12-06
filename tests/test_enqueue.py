@@ -113,6 +113,20 @@ async def test_task_without_payload(app: PgQueue) -> None:
         await tick.enqueue({"unexpected": True})
 
 
+@pytest.mark.parametrize("max_attempts", [0, -1])
+async def test_enqueue_rejects_a_max_attempts_below_one(app: PgQueue, max_attempts: int) -> None:
+    @app.task()
+    async def send(payload: Email) -> None: ...
+
+    with pytest.raises(ValueError, match="max_attempts"):
+        await send.enqueue(Email(to="x"), max_attempts=max_attempts)
+    with pytest.raises(ValueError, match="max_attempts"):
+        await send.enqueue_many([Email(to="x")], max_attempts=max_attempts)
+    with pytest.raises(ValueError, match="max_attempts"):
+        await app.enqueue("other.task", {}, max_attempts=max_attempts)
+    assert await app.pool.fetchval("SELECT count(*) FROM pgqueue_jobs") == 0
+
+
 def test_handler_signature_is_checked() -> None:
     app = PgQueue("postgresql://localhost/unused")
 

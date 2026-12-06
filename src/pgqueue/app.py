@@ -24,6 +24,14 @@ DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_POOL_MAX_SIZE = 10
 
 
+def _check_max_attempts(max_attempts: int | None, default: int) -> int:
+    if max_attempts is None:
+        return default
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be >= 1")
+    return max_attempts
+
+
 def resolve_schedule(
     delay: float | timedelta | None, run_at: datetime | None
 ) -> tuple[datetime | None, float]:
@@ -143,7 +151,7 @@ class Task[M: BaseModel | None]:
             priority=self.options.priority if priority is None else priority,
             run_at=at,
             delay=seconds,
-            max_attempts=max_attempts or self.options.max_attempts,
+            max_attempts=_check_max_attempts(max_attempts, self.options.max_attempts),
             idempotency_key=idempotency_key,
             connection=connection,
         )
@@ -167,6 +175,7 @@ class Task[M: BaseModel | None]:
         roll back with the caller's transaction.
         """
         at, seconds = resolve_schedule(delay, run_at)
+        attempts = _check_max_attempts(max_attempts, self.options.max_attempts)
         return await self.app.store.insert_many(
             queue=queue or self.options.queue,
             task=self.name,
@@ -175,7 +184,7 @@ class Task[M: BaseModel | None]:
             priority=self.options.priority if priority is None else priority,
             run_at=at,
             delay=seconds,
-            max_attempts=max_attempts or self.options.max_attempts,
+            max_attempts=attempts,
             connection=connection,
         )
 
@@ -406,7 +415,7 @@ class PgQueue:
             priority=priority or 0,
             run_at=at,
             delay=seconds,
-            max_attempts=max_attempts or DEFAULT_MAX_ATTEMPTS,
+            max_attempts=_check_max_attempts(max_attempts, DEFAULT_MAX_ATTEMPTS),
             idempotency_key=idempotency_key,
             connection=connection,
         )
