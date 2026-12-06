@@ -32,10 +32,10 @@ class Settings:
     respawn_after: float = 14.0
     """Must exceed ``lease_seconds`` so the crashed worker's jobs are recovered first."""
 
-    rate: float = 8.0
-    """Average jobs per second enqueued outside bursts."""
-    burst_every: float = 45.0
-    burst_size: int = 240
+    rate: float = 3.0
+    """Average jobs per second enqueued outside bursts: slow enough to follow on the dashboard."""
+    burst_every: float = 120.0
+    burst_size: int = 40
     max_backlog: int = 1500
     """The generator pauses while more than this many due jobs wait."""
 
