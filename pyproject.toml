@@ -1,14 +1,14 @@
 [project]
 name = "pgqueue"
 version = "0.1.0"
-description = "A production-style background job queue built on PostgreSQL: SKIP LOCKED claiming, retries with backoff, leases, LISTEN/NOTIFY and cron."
+description = "A background job queue on PostgreSQL: SKIP LOCKED claiming, retries with backoff, leases, LISTEN/NOTIFY and cron."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Maciej Zieliński" }]
 requires-python = ">=3.12"
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Framework :: AsyncIO",
     "Programming Language :: Python :: 3.12",
     "Topic :: System :: Distributed Computing",
@@ -51,10 +51,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pgqueue"]
-
-[tool.uv]
-# Company policy: only depend on releases that are at least two weeks old.
-exclude-newer = "2026-09-26T00:00:00Z"
 
 [tool.ruff]
 line-length = 100
