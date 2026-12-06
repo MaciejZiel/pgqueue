@@ -16,11 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Task.enqueue_many(..., connection=conn)` joins the caller's transaction, like `enqueue`.
 - `Task.enqueue` has overloads per payload model: mypy rejects a missing payload, a payload for
   a task without one, and an instance of the wrong model.
-- Dashboard rebuilt: live updates over server-sent events (polling fallback), four headline
-  numbers (waiting, oldest wait, dead or failed, workers alive), throughput per second with
-  pickup and run latency percentiles, each queue's backlog over the last two minutes (computed
-  by the server, so it is complete on page load), workers with heartbeats, running jobs with
-  lease countdowns and a live job feed. When updates stop, the page says so and why, and the
+- Dashboard rebuilt as a strip board: live updates over server-sent events (polling fallback)
+  and one board where jobs move from their queue (waiting jobs drawn as marks, oldest wait) to
+  a worker's bay (each running job a strip whose lease bar drains and refills on heartbeats)
+  to how they finished (a tape of finished jobs per second, retrying, dead or failed), with
+  pickup and run latency percentiles at the lanes they measure. A worker that stops sending
+  heartbeats goes dark, its leases run down, and the jobs the reaper takes back are marked as
+  recovered on the worker that picks them up. A live job feed and the schedules follow. Fonts
+  (Saira, Atkinson Hyperlegible Next and Mono, SIL OFL) are served by the admin itself. When updates stop, the page says so and why, and the
   last figures lose their colours. Works on phones and respects `prefers-reduced-motion`.
   Favicon set and `theme-color` tags; the admin answers `/favicon.ico`.
 - Admin `read_only` mode (`create_app(read_only=True)` or `PGQUEUE_ADMIN_READ_ONLY=1`):

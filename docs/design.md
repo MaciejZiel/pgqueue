@@ -195,9 +195,15 @@ finished jobs a snapshot then takes a median of 23 ms instead of 123 ms
 ([`bench/snapshot.py`](../bench/snapshot.py), result in
 [`bench/snapshot-results.json`](../bench/snapshot-results.json)).
 
-The throughput chart and the queue sparklines are computed from the jobs' own timestamps, so
-they are complete as soon as the page opens. A queue's waiting history counts the jobs that
-were due and not yet claimed at each second; a retried job counts only for its latest wait.
+The finished-jobs tape and each queue's waiting history (`backlog` in the snapshot) are
+computed from the jobs' own timestamps, so they are complete as soon as the page opens. A
+queue's waiting history counts the jobs that were due and not yet claimed at each second; a
+retried job counts only for its latest wait.
+
+The page moves the server's clock on between snapshots, so a lease bar drains in real time and
+fills again when the next snapshot shows a heartbeat. A worker that has missed two heartbeats
+is drawn as silent before the server marks it lost (one lease period without a heartbeat): its
+leases are visibly running out, and the reaper on another worker takes the jobs back.
 
 `create_app(dsn, read_only=True)` (or `PGQUEUE_ADMIN_READ_ONLY=1`) leaves out the requeue
 endpoints and hides the buttons. With a `dsn` whose role can only `SELECT`, nobody can change

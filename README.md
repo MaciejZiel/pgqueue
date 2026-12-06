@@ -56,7 +56,7 @@ runs them. mypy rejects a call that passes the wrong model or forgets the payloa
 dict is validated at runtime. `enqueue_many` inserts a list of jobs in one statement and takes
 `connection=` too.
 
-![The admin dashboard with the demo workload: headline numbers, the throughput chart with latency percentiles, queues with their backlog over the last two minutes, and a retrying job in the problems table](docs/dashboard.png)
+![The admin dashboard with the demo workload: waiting jobs per queue, three workers with a strip and a draining lease bar for each running job, a tape of finished jobs with latency percentiles, and the problems table](docs/dashboard.png)
 
 ## Try it
 
