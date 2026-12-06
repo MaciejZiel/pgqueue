@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
+import asyncpg
 from fastapi import (
     APIRouter,
     Depends,
@@ -164,10 +165,11 @@ async def get_live(feed: Feed) -> Response:
     """
     try:
         snapshot = await feed.current()
-    except (OSError, DBAPIError) as exc:
+    except (OSError, DBAPIError, asyncpg.PostgresError, asyncpg.InterfaceError) as exc:
+        # SQLAlchemy 2.0 passes asyncpg's errors from connecting through unwrapped.
         cause = exc.orig if isinstance(exc, DBAPIError) else exc
         raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, f"cannot reach the database: {cause}"
+            status.HTTP_503_SERVICE_UNAVAILABLE, f"database unavailable: {cause}"
         ) from exc
     return Response(snapshot, media_type="application/json")
 

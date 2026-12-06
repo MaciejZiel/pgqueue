@@ -5,6 +5,7 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 import pytest_asyncio
@@ -348,4 +349,18 @@ async def test_live_answers_503_with_the_cause_when_the_database_is_unreachable(
         await admin_app.state.engine.dispose()
 
     assert response.status == 503
-    assert response.json()["detail"].startswith("cannot reach the database")
+    assert response.json()["detail"].startswith("database unavailable: ")
+
+
+async def test_live_answers_503_when_the_database_refuses_the_login(clean_db: str) -> None:
+    parts = urlsplit(clean_db)
+    wrong = parts._replace(netloc=f"{parts.username}:wrong-password@{parts.hostname}:{parts.port}")
+    admin_app = create_app(urlunsplit(wrong))
+    try:
+        response = await Client(admin_app).get("/api/live")
+    finally:
+        await admin_app.state.feed.close()
+        await admin_app.state.engine.dispose()
+
+    assert response.status == 503
+    assert "password authentication failed" in response.json()["detail"]
