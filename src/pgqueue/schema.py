@@ -2,7 +2,7 @@
 
 The same ``metadata`` object backs the Alembic migrations and the read-side
 queries used by the admin API. The worker hot path uses hand-written SQL on
-asyncpg (see :mod:`pgqueue.sql`) but targets exactly these tables.
+asyncpg (see :mod:`pgqueue.store`) but targets exactly these tables.
 """
 
 from __future__ import annotations

@@ -38,7 +38,7 @@ from pgqueue.notify import Listener
 from pgqueue.outcomes import decide_failure, format_error
 from pgqueue.periodic import PeriodicScheduler
 from pgqueue.schema import NOTIFY_CHANNEL, JobStatus
-from pgqueue.store import JobPool, JobStore, create_pool
+from pgqueue.store import JobStore, create_pool
 
 log = logging.getLogger("pgqueue.worker")
 
@@ -107,7 +107,7 @@ class Worker:
         self._stopping = asyncio.Event()
         self._executor: ThreadPoolExecutor | None = None
         # A separate pool, so handlers holding every app connection cannot starve it.
-        self._heartbeat_pool: JobPool | None = None
+        self._heartbeat_pool: asyncpg.Pool | None = None
         self._heartbeat_store: JobStore | None = None
         self._background: list[asyncio.Task[None]] = []
         # hook(job, outcome, seconds) after every attempt; used for metrics.

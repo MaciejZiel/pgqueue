@@ -17,7 +17,7 @@ from pgqueue.dsn import asyncpg_dsn
 from pgqueue.errors import PayloadError, PgQueueError, UnknownTaskError
 from pgqueue.models import Job, JobContext
 from pgqueue.periodic import PeriodicSchedule
-from pgqueue.store import JobPool, JobStore, create_pool
+from pgqueue.store import JobStore, create_pool
 
 DEFAULT_QUEUE = "default"
 DEFAULT_MAX_ATTEMPTS = 5
@@ -289,7 +289,7 @@ class PgQueue:
         self.pool_max_size = pool_max_size
         self.tasks: dict[str, Task[Any]] = {}
         self.schedules: dict[str, PeriodicSchedule] = {}
-        self._pool: JobPool | None = None
+        self._pool: asyncpg.Pool | None = None
         self._store: JobStore | None = None
 
     async def connect(self, *, pool_size: int | None = None) -> None:
@@ -321,7 +321,7 @@ class PgQueue:
         await self.close()
 
     @property
-    def pool(self) -> JobPool:
+    def pool(self) -> asyncpg.Pool:
         if self._pool is None:
             raise PgQueueError("PgQueue is not connected; call `await app.connect()` first")
         return self._pool
