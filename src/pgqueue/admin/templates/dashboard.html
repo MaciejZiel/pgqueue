@@ -96,7 +96,7 @@
             </tr>
           </thead>
           <tbody id="queues">
-            <tr><td colspan="7" class="empty">No jobs yet. Jobs show up here once something calls <code>enqueue()</code>.</td></tr>
+            <tr><td colspan="7" class="empty">Loading…</td></tr>
           </tbody>
         </table>
       </div>
@@ -111,7 +111,7 @@
               <tr><th>Worker</th><th class="num">Heartbeat</th><th>Slots in use</th><th class="num">Done</th><th class="num">Failed</th></tr>
             </thead>
             <tbody id="workers">
-              <tr><td colspan="5" class="empty">No worker has checked in. Start one with <code>pgqueue worker yourapp.jobs:app</code>.</td></tr>
+              <tr><td colspan="5" class="empty">Loading…</td></tr>
             </tbody>
           </table>
         </div>
@@ -119,7 +119,7 @@
 
       <section class="panel" aria-labelledby="h-feed">
         <div class="panel-head"><h2 id="h-feed">Live job feed <span class="muted">newest first</span></h2></div>
-        <ol class="feed" id="feed"><li class="empty">Jobs appear here as workers start and finish them.</li></ol>
+        <ol class="feed" id="feed"><li class="empty">Loading…</li></ol>
       </section>
     </div>
 
@@ -132,7 +132,7 @@
           <thead>
             <tr><th class="num">Job</th><th>Task</th><th>Queue</th><th>Worker</th><th class="num">Attempt</th><th class="num">Running for</th><th class="lease-col">Lease left</th></tr>
           </thead>
-          <tbody id="leases"><tr><td colspan="7" class="empty">Nothing is running right now.</td></tr></tbody>
+          <tbody id="leases"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
         </table>
       </div>
     </section>
@@ -156,7 +156,7 @@
                 <th>Last error</th><th class="num">When</th><th class="actions-col"><span class="visually-hidden">Action</span></th>
               </tr>
             </thead>
-            <tbody id="problems"><tr><td colspan="7" class="empty">No retrying jobs.</td></tr></tbody>
+            <tbody id="problems"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -169,7 +169,7 @@
           <thead>
             <tr><th>Name</th><th>Cron (UTC)</th><th>Task</th><th>Queue</th><th class="num">Next run</th><th class="num">Last run</th></tr>
           </thead>
-          <tbody id="periodic"><tr><td colspan="6" class="empty">No schedules. Add one with <code>@app.periodic("*/5 * * * *")</code> on a task.</td></tr></tbody>
+          <tbody id="periodic"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
         </table>
       </div>
     </section>

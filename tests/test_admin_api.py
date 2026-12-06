@@ -158,6 +158,12 @@ async def test_dashboard_page_and_assets_are_served(client: Client) -> None:
     # An operator's dashboard has no tutorial; create_app(explainer=True) adds it.
     assert "How it works" not in page.text
 
+    # Until the first snapshot arrives the page knows nothing about jobs or workers, so it must not
+    # claim there are none: if the API is down, "No worker has checked in" would be a lie.
+    assert "No worker has checked in" not in page.text
+    assert "No jobs yet" not in page.text
+    assert "Loading…" in page.text
+
     script = await client.get("/static/dashboard.js")
     assert script.status == 200
     assert "X-PgQueue-Action" in script.text  # the dashboard sends the CSRF header
