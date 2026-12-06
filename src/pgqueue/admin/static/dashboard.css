@@ -295,6 +295,7 @@ tbody tr:hover td.empty { background: none; }
 .queue-name { font: 600 var(--fs-meta) var(--mono); }
 .spark-col { width: 28%; }
 .spark { display: block; width: 100%; min-width: 120px; height: 28px; }
+.spark .base { stroke: var(--rule); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .spark .area { fill: color-mix(in srgb, var(--running) 16%, transparent); }
 .spark .line { fill: none; stroke: var(--running); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 

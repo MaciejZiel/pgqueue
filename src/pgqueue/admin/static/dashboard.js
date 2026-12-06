@@ -226,7 +226,8 @@
     const line = pts.map(([px, py], i) => `${i ? "L" : "M"}${px.toFixed(1)} ${py.toFixed(1)}`).join(" ");
     const area = `${line} L${pts[pts.length - 1][0].toFixed(1)} ${h} L${pts[0][0].toFixed(1)} ${h} Z`;
     const root = svg("svg", { class: "spark", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", "aria-hidden": "true" });
-    root.append(svg("path", { class: "area", d: area }), svg("path", { class: "line", d: line }));
+    // The baseline spans the full two minutes; history fills in from the right since page load.
+    root.append(svg("line", { class: "base", x1: 0, x2: w, y1: h - 1, y2: h - 1 }), svg("path", { class: "area", d: area }), svg("path", { class: "line", d: line }));
     return root;
   }
 
