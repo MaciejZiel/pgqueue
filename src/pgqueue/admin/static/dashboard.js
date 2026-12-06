@@ -459,7 +459,7 @@
     const free = bay.slots.filter((slot) => !slot).length;
     setNodeText(bay.use, kind === "ok"
       ? `${fmt.format(held)} running · ${fmt.format(free)} free`
-      : held ? `${held} lease${held === 1 ? "" : "s"} running out, then the reaper takes them back` : "its jobs have been taken back");
+      : held ? `${held} lease${held === 1 ? "" : "s"} running out, then the reaper takes ${held === 1 ? "it" : "them"} back` : "its jobs have been taken back");
     bay.use.title = bay.use.textContent;
     const hidden = Math.max(0, held - SLOTS_MAX);
     setNodeText(bay.done, `${hidden ? `${fmt.format(hidden)} more running · ` : ""}${fmt.format(w.processed)} done · `);
