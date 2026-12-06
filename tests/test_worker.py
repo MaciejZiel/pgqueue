@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
+import asyncpg
 import pytest
 from pydantic import BaseModel
 
 from pgqueue import JobContext, JobStatus, PermanentError, PgQueue, Retry, RetryPolicy
+from pgqueue import worker as worker_module
 from pgqueue.worker import POOL_HEADROOM, Worker
 
 from .helpers import all_in, count, running, wait_until
@@ -373,6 +378,94 @@ async def test_sync_handler_keeps_its_job_until_the_timed_out_thread_returns(
     assert job.attempts == 2
     assert job.last_error is not None
     assert "TimeoutError" in job.last_error
+
+
+async def test_timed_out_sync_handler_stops_holding_its_lease(app: PgQueue) -> None:
+    # A thread that never returns must not keep its job "running" forever: once the
+    # task's timeout has passed, the lease is no longer extended and the reaper
+    # recovers the job like one of a stalled worker.
+    gate = threading.Event()
+
+    @app.task(timeout=0.1, max_attempts=1)
+    def hangs(payload: Item) -> None:
+        gate.wait(10)
+
+    await hangs.enqueue(Item(n=1))
+    try:
+        async with running(make_worker(app, lease_seconds=0.6, reap_interval=0.1)) as worker:
+            await wait_until(all_in(app, "dead", 1), within=5)
+            assert worker.in_flight == 1  # the thread still holds its slot
+            gate.set()
+    finally:
+        gate.set()
+
+
+async def test_a_reclaimed_job_does_not_lose_track_of_its_new_thread(app: PgQueue) -> None:
+    # After a lost lease the same worker can claim the job again while the old
+    # thread still runs. When the old thread returns, the new attempt must still
+    # count as a running thread, so a forced stop abandons it instead of
+    # releasing it next to that thread.
+    gates = [threading.Event(), threading.Event()]
+    calls = iter(gates)
+
+    @app.task()
+    def blocking(payload: Item) -> None:
+        next(calls).wait(10)
+
+    job_id = await blocking.enqueue(Item(n=1))
+    job = await app.get_job(job_id)
+    assert job is not None
+    worker = make_worker(app)
+    outcomes: list[str] = []
+    worker.on_job_done.append(lambda _job, outcome, _seconds: outcomes.append(outcome))
+    worker._executor = ThreadPoolExecutor(max_workers=2)
+    try:
+        first = asyncio.create_task(worker._execute(job))
+        await asyncio.sleep(0.1)
+        second = asyncio.create_task(worker._execute(job))
+        await asyncio.sleep(0.1)
+        gates[0].set()
+        await asyncio.wait_for(first, 5)
+
+        second.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await second
+        assert outcomes[-1] == "abandoned"
+    finally:
+        for gate in gates:
+            gate.set()
+        worker._executor.shutdown(wait=True)
+
+
+async def test_a_failed_start_closes_the_heartbeat_connection(
+    app: PgQueue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pools: list[asyncpg.Pool] = []
+
+    async def create_and_remember(*args: Any, **kwargs: Any) -> asyncpg.Pool:
+        pool = await asyncpg.create_pool(*args, **kwargs)
+        pools.append(pool)
+        return pool
+
+    async def refuse(*args: Any, **kwargs: Any) -> None:
+        raise OSError("database went away")
+
+    monkeypatch.setattr(worker_module, "create_pool", create_and_remember)
+    monkeypatch.setattr(app.store, "register_worker", refuse)
+    with pytest.raises(OSError, match="database went away"):
+        await make_worker(app).run()
+    assert pools
+    assert all(pool.is_closing() for pool in pools)
+
+
+async def test_worker_warns_when_an_open_pool_is_smaller_than_its_concurrency(
+    clean_db: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # connect() does nothing once the pool exists, so a worker started after
+    # "async with app:" cannot resize it. It should at least say so.
+    async with PgQueue(clean_db) as app, running(make_worker(app, concurrency=32)):
+        await asyncio.sleep(0.1)
+    assert "below concurrency=32" in caplog.text
 
 
 def test_worker_validates_arguments() -> None:

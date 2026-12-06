@@ -58,11 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A sync handler that is still running when the shutdown timeout or its task timeout passes keeps
   its job. Before, the job was released or retried while the thread kept going, so a second
   worker could run it at the same time. Shutdown now waits for such threads; a forced stop leaves
-  the job to its lease.
+  the job to its lease. After a task timeout the lease is no longer extended, so a thread that
+  hangs does not keep its job `running` forever.
+- A worker that fails during startup closes its heartbeat connection.
 - The heartbeat has its own database connection and extends leases before updating the worker
   registry, so handlers holding every pooled connection can no longer make leases expire.
-- The worker sizes its connection pool for its concurrency (`concurrency + 3`) and warns when an
-  explicit `pool_max_size` is smaller.
+- The worker sizes its connection pool for its concurrency (`concurrency + 3`) and warns when the
+  pool is smaller than the concurrency (an explicit `pool_max_size`, or a pool opened earlier).
 
 ### Changed
 

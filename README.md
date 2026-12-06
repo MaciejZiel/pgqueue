@@ -361,7 +361,7 @@ What happens when…
 | handler raises | `retrying` with backoff, or `dead` after `max_attempts`; traceback kept in `last_error` |
 | handler raises `PermanentError` or the payload no longer validates | `failed` immediately |
 | a pydantic `ValidationError` from the handler's own code (say, parsing an API response) | retried like any other exception |
-| handler exceeds `timeout` | counted as a failed attempt (`TimeoutError`). For a sync handler the failure is recorded once its thread returns, so the retry never runs next to it |
+| handler exceeds `timeout` | counted as a failed attempt (`TimeoutError`). For a sync handler the failure is recorded once its thread returns, so the retry does not run next to it; its lease stops being extended, so a thread that hangs past the lease is recovered by the reaper |
 | task not registered in this worker (rolling deploy) | retried, so a newer worker can take it |
 | SIGTERM | stop claiming, finish in-flight jobs (up to `--shutdown-timeout`), then release unfinished async jobs as `queued` without charging the attempt. Sync handlers keep their lease until their thread returns |
 | second SIGTERM | stop now; a sync handler still running is left to its lease, so the reaper retries it and the attempt counts |
@@ -441,10 +441,12 @@ thousands, of jobs per second, and the queue shares I/O with your application.
 the database. One event loop can keep hundreds of those in flight for the cost of one small
 connection pool, and the heartbeat and reaper run on the same loop without locks. Sync
 handlers still work: they run on a thread pool sized to the worker's concurrency, so they
-cannot block the loop that keeps their leases alive. The app's connection pool is sized to the
-concurrency plus three unless `PgQueue(pool_max_size=...)` says otherwise, and the heartbeat
-has a connection of its own, so handlers that hold connections cannot starve it. CPU-bound work scales by running more
-worker processes, which is free because workers coordinate only through the database.
+cannot block the loop that keeps their leases alive. When the worker opens the app's connection pool it sizes it to the
+concurrency plus three, unless `PgQueue(pool_max_size=...)` says otherwise; it warns if the pool is
+smaller than the concurrency (for example when it was opened earlier by `async with app:`). The
+heartbeat has a connection of its own, so handlers that hold connections cannot starve it.
+CPU-bound work scales by running more worker processes, which is free because workers coordinate
+only through the database.
 
 **Leases + fencing rather than holding a transaction open.** Some Postgres queues keep the
 row locked for the whole job. That pins a connection per running job, blocks vacuum and
@@ -510,9 +512,11 @@ typed payloads and the failure semantics above are explicit and covered by tests
 - **At-least-once, not exactly-once.** Handlers must be idempotent. A handler that blocks the
   event loop (sync code inside `async def`) for longer than its lease will be considered dead
   and run again elsewhere.
-- **Timeouts cannot kill sync handlers.** A timed-out thread keeps its slot and its job until it
-  returns; only then is the `TimeoutError` recorded. A hung sync handler therefore holds a slot
-  (and delays shutdown) until it returns or the process is killed.
+- **Timeouts cannot kill sync handlers.** A timed-out thread keeps its slot until it returns, and
+  only then is the `TimeoutError` recorded. Its lease is no longer extended, so if it hangs, the
+  reaper retries the job elsewhere once the lease runs out (the late outcome is discarded), but
+  the slot stays taken until the process restarts. A sync handler without a `timeout` that hangs
+  also delays a graceful shutdown; a second signal stops the worker anyway.
 - **Cron is UTC-only** and supports the standard five fields (no seconds, no `L`/`W`/`#`).
 - **Finished jobs stay in the table** until `pgqueue prune` removes them; with high volume,
   run it regularly and keep autovacuum healthy. Idempotency keys are only unique among rows
@@ -536,7 +540,7 @@ typed payloads and the failure semantics above are explicit and covered by tests
 ```console
 $ docker compose up -d postgres         # Postgres 17 on localhost:55432
 $ uv sync --all-extras
-$ uv run pytest                          # 217 tests against the real database, about a minute
+$ uv run pytest                          # 221 tests against the real database, under two minutes
 $ uv run ruff check . && uv run ruff format --check . && uv run mypy
 ```
 
