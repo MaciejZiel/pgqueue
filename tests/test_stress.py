@@ -256,11 +256,12 @@ async def test_jobs_survive_a_worker_losing_its_database(clean_db: str) -> None:
 
             await wait_until(victim_busy)
             stranded = victim.in_flight
-            cut_at = await producer.pool.fetchval("SELECT now()")
             # Network partition: the app's pool and the heartbeat's own connection both fail.
             apps[2].pool.terminate()
             assert victim._heartbeat_pool is not None
             victim._heartbeat_pool.terminate()
+            # Read after the cut: a heartbeat committed just before it is not a refresh after it.
+            cut_at = await producer.pool.fetchval("SELECT now()")
 
             await wait_until(lambda: _drained(producer), within=60, interval=0.1)
             # The victim's heartbeat was cut off too: its registry row stopped being refreshed.
