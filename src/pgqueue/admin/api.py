@@ -27,6 +27,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from prometheus_client import CONTENT_TYPE_LATEST
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from pgqueue import __version__
@@ -161,7 +162,14 @@ async def get_live(feed: Feed) -> Response:
 
     Computed at most once a second however many clients ask.
     """
-    return Response(await feed.current(), media_type="application/json")
+    try:
+        snapshot = await feed.current()
+    except (OSError, DBAPIError) as exc:
+        cause = exc.orig if isinstance(exc, DBAPIError) else exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, f"cannot reach the database: {cause}"
+        ) from exc
+    return Response(snapshot, media_type="application/json")
 
 
 @api.get("/stream", response_class=EventSourceResponse)

@@ -337,3 +337,15 @@ async def test_live_snapshot_has_each_queues_backlog_history(app: PgQueue, admin
     assert history[-45] == 1  # the finished job waited from -60 s until it was claimed at -30 s
     assert history[-20] == 0
     assert history[-1] == 1  # the job due 10 s ago; the one due in an hour does not count
+
+
+async def test_live_answers_503_with_the_cause_when_the_database_is_unreachable() -> None:
+    admin_app = create_app("postgresql://pgqueue:pgqueue@127.0.0.1:1/none")
+    try:
+        response = await Client(admin_app).get("/api/live")
+    finally:
+        await admin_app.state.feed.close()
+        await admin_app.state.engine.dispose()
+
+    assert response.status == 503
+    assert response.json()["detail"].startswith("cannot reach the database")
