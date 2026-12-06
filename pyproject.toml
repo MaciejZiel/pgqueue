@@ -15,18 +15,18 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "asyncpg>=0.31,<0.32",
-    "sqlalchemy[asyncio]>=2.1.1,<2.2",
-    "alembic>=1.20,<2",
-    "pydantic>=2.13,<3",
+    "asyncpg>=0.30",
+    "sqlalchemy[asyncio]>=2.0.36,<3",
+    "alembic>=1.14,<2",
+    "pydantic>=2.10,<3",
 ]
 
 [project.optional-dependencies]
 admin = [
-    "fastapi>=0.141,<0.142",
-    "uvicorn>=0.54,<0.55",
+    "fastapi>=0.135",
+    "uvicorn>=0.30",
     "jinja2>=3.1.6,<4",
-    "prometheus-client>=0.26,<0.27",
+    "prometheus-client>=0.21",
 ]
 
 [project.scripts]
