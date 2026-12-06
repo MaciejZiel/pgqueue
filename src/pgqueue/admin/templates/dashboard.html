@@ -13,7 +13,7 @@
   <link rel="apple-touch-icon" href="static/apple-touch-icon.png" sizes="180x180">
   <link rel="preload" href="static/fonts/saira-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="static/fonts/atkinson-hyperlegible-next-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="static/dashboard.css?v={{ version }}">
+  <link rel="stylesheet" href="static/dashboard.css?v={{ assets["dashboard.css"] }}">
 </head>
 <body data-read-only="{{ 'true' if read_only else 'false' }}">
   <a class="skip" href="#main">Skip to the dashboard</a>
@@ -164,6 +164,6 @@
   </dialog>
 
   <div id="toast" class="toast" role="status" hidden></div>
-  <script src="static/dashboard.js?v={{ version }}"></script>
+  <script src="static/dashboard.js?v={{ assets["dashboard.js"] }}"></script>
 </body>
 </html>

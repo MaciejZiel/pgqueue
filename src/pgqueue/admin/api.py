@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 from collections.abc import AsyncIterable, AsyncIterator
@@ -48,6 +49,18 @@ _basic = HTTPBasic(auto_error=False)
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=HERE / "templates")
+
+
+def _asset_versions(*names: str) -> dict[str, str]:
+    """A short hash of each static file's content, for its cache-busting query string.
+
+    The package version alone would let a browser keep last release's stylesheet after an
+    upgrade that did not bump it (or a development checkout that changed the file).
+    """
+    return {
+        name: hashlib.sha256((HERE / "static" / name).read_bytes()).hexdigest()[:12]
+        for name in names
+    }
 
 
 def _engine(request: Request) -> AsyncEngine:
@@ -259,6 +272,7 @@ def create_app(
     if not read_only:
         app.include_router(actions)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    assets = _asset_versions("dashboard.css", "dashboard.js")
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon() -> FileResponse:
@@ -274,7 +288,7 @@ def create_app(
         return templates.TemplateResponse(
             request,
             "dashboard.html",
-            {"version": __version__, "read_only": read_only},
+            {"version": __version__, "read_only": read_only, "assets": assets},
         )
 
     @app.get(

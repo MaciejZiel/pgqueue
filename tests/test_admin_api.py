@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import AsyncIterator
 
 import pytest
@@ -7,7 +8,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from pydantic import BaseModel
 
-from pgqueue import JobStatus, PgQueue
+from pgqueue import JobStatus, PgQueue, __version__
 from pgqueue.admin import create_app
 
 from .asgi import Client
@@ -186,6 +187,17 @@ async def test_dashboard_page_and_assets_are_served(client: Client) -> None:
     script = await client.get("/static/dashboard.js")
     assert script.status == 200
     assert "X-PgQueue-Action" in script.text  # the dashboard sends the CSRF header
+
+
+async def test_stylesheet_and_script_urls_change_with_their_content(client: Client) -> None:
+    # A browser that cached the last dashboard must fetch the new files after an upgrade, even
+    # when the package version did not change: the query string is a hash of the content.
+    page = await client.get("/")
+    for name in ("dashboard.css", "dashboard.js"):
+        served = await client.get(f"/static/{name}")
+        digest = hashlib.sha256(served.body).hexdigest()[:12]
+        assert f"static/{name}?v={digest}" in page.text, name
+    assert f"?v={__version__}" not in page.text
 
 
 async def test_icons_are_served_with_image_types(client: Client) -> None:
