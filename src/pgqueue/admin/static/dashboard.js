@@ -101,15 +101,6 @@
     return parts.length >= 3 ? parts.slice(-2).join(":") : id;
   }
 
-  // Live tables are rebuilt every second. Keep keyboard focus on the same control
-  // (matched by data-focus-key) instead of dropping it to <body>.
-  function keepFocus(container, rebuild) {
-    const key = container.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
-    rebuild();
-    // preventScroll: a re-render must never move the page under the reader.
-    if (key) container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
-  }
-
   // Keep one node (or a few) per key in `container`, in the order of `items`. A node is made
   // once and then only updated; nodes whose key is gone are removed. A section is never rebuilt,
   // so hover, focus, selection and scroll position survive every snapshot.
@@ -119,11 +110,15 @@
       container.replaceChildren(); // the "Loading…" placeholder
     }
     const map = container.keyed;
-    const want = new Set();
+    const want = new Set(items.map(key));
+    const focusKey = container.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
+    // Gone nodes leave first, so the ones that stay are not moved (moving a node drops focus).
+    for (const [k, nodes] of map) {
+      if (!want.has(k)) { nodes.forEach((node) => node.remove()); map.delete(k); }
+    }
     let prev = null;
     for (const item of items) {
       const k = key(item);
-      want.add(k);
       let nodes = map.get(k);
       if (!nodes) { nodes = [make(item)].flat(); map.set(k, nodes); }
       update(nodes, item);
@@ -133,8 +128,9 @@
         prev = node;
       }
     }
-    for (const [k, nodes] of map) {
-      if (!want.has(k)) { nodes.forEach((node) => node.remove()); map.delete(k); }
+    // preventScroll: a re-render must never move the page under the reader.
+    if (focusKey && !container.contains(document.activeElement)) {
+      container.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
     }
     if (emptyText === null) return; // a list that is simply empty, like the bulk actions
     if (!container.emptyNode) {
@@ -233,7 +229,8 @@
   }
 
   // Finished jobs per second over the window, smoothed over five seconds so it reads as a trend.
-  function renderSpark(points) {
+  function renderSpark(all) {
+    const points = all.slice(0, -1); // the current second is still filling up
     const w = 240;
     const h = 40;
     const totals = points.map((p) => p.succeeded + p.failed);
@@ -326,7 +323,7 @@
     const bay = { li, id, host, beat, use, done, failed, cells, slots: [], hold: false };
     // Hold the bay still while someone points at it or tabs through it.
     li.addEventListener("pointerenter", () => { bay.hold = true; });
-    li.addEventListener("pointerleave", () => { bay.hold = false; });
+    li.addEventListener("pointerleave", () => { bay.hold = li.contains(document.activeElement); });
     li.addEventListener("focusin", () => { bay.hold = true; });
     li.addEventListener("focusout", (event) => { if (!li.contains(event.relatedTarget)) bay.hold = false; });
     return bay;
@@ -355,8 +352,11 @@
   };
 
   // How a job that left a slot ended, as far as the snapshot tells.
-  function outcome(id, feedById, fromSilent) {
-    const item = feedById.get(id);
+  function outcome(job, feedById, fromSilent) {
+    let item = feedById.get(job.id);
+    // The feed holds a job's latest state: a later attempt means this one is being retried.
+    if (item && item.attempts > job.attempts) return "retry";
+    if (item && item.attempts !== job.attempts) item = undefined;
     if (item && (item.status === "dead" || item.status === "failed")) return "stopped";
     if (item && item.status === "retrying") return "retry";
     if (item && item.status === "succeeded") return "ok";
@@ -405,17 +405,22 @@
         // A long job can drop off the 40-job running list without finishing.
         if (listedAll && !feedById.has(id)) { slot.until = at; slot.fadeAt = at; return; }
         const fromSilent = kind !== "ok";
-        const how = outcome(id, feedById, fromSilent);
+        const how = outcome(slot.strip.job, feedById, fromSilent);
         if (fromSilent && how === "retry") state.orphans.set(id, { from: shortId(w.id), at });
         endStrip(slot.strip, how, slot.strip.job);
         slot.fadeAt = at + LINGER_MS;
         slot.until = slot.fadeAt + FADE_MS;
       }
-      if (slot.until !== undefined && at >= slot.fadeAt) slot.strip.button.classList.add("gone");
-      if (slot.until !== undefined && at >= slot.until) {
-        state.strips.delete(slot.key);
-        slot.strip.button.remove();
-        bay.slots[i] = null;
+      if (slot.until !== undefined && at >= slot.fadeAt && !slot.fading) {
+        // Fade out, then free the cell; the timer, not the next render, ends the fade.
+        slot.fading = true;
+        slot.strip.button.classList.add("gone");
+        setTimeout(() => {
+          if (bay.slots[i] !== slot) return;
+          state.strips.delete(slot.key);
+          slot.strip.button.remove();
+          bay.slots[i] = null;
+        }, FADE_MS);
       }
     });
     for (const [key, job] of current) {
@@ -479,18 +484,37 @@
     const earlier = data.workers.filter((w) => !shown.includes(w));
 
     const keep = new Set(shown.map((w) => w.id));
+    const dropBay = (id, bay) => {
+      for (const slot of bay.slots) if (slot) state.strips.delete(slot.key);
+      bay.li.remove();
+      state.bays.delete(id);
+    };
+    const focusedStrip = document.activeElement?.classList.contains("strip") ? document.activeElement : null;
     for (const [id, bay] of state.bays) {
-      if (!keep.has(id) && !bay.hold) { bay.li.remove(); state.bays.delete(id); }
+      if (!keep.has(id) && !bay.hold) dropBay(id, bay);
     }
     shown.forEach((w, index) => {
       let bay = state.bays.get(w.id);
       if (!bay) { bay = makeBay(); state.bays.set(w.id, bay); }
-      if (!(bay.hold || drawerOpen) || !bay.slots.length) renderBay(bay, w, kinds.get(w.id), byWorker.get(w.id) || [], ctx);
+      const jobs = byWorker.get(w.id) || [];
+      if (!(bay.hold || drawerOpen) || !bay.slots.length) renderBay(bay, w, kinds.get(w.id), jobs, ctx);
+      else {
+        // Held still: the cells stay as they are, but leases keep their real heartbeats.
+        const fresh = new Map(jobs.map((job) => [`${job.id}:${job.attempts}`, job]));
+        for (const slot of bay.slots) if (slot && slot.until === undefined && fresh.has(slot.key)) slot.strip.job = fresh.get(slot.key);
+      }
       if (list.children[index] !== bay.li) list.insertBefore(bay.li, list.children[index] || null);
     });
     list.querySelectorAll(":scope > .empty").forEach((node) => node.remove());
     if (!shown.length) {
+      for (const [id, bay] of state.bays) dropBay(id, bay);
       list.replaceChildren(el("li", { class: "empty" }, "No worker has checked in. Start one with ", el("code", {}, "pgqueue worker yourapp.jobs:app"), "."));
+    }
+    // The focused strip's job ended and its strip went: keep the keyboard in this lane.
+    if (focusedStrip && !focusedStrip.isConnected && !drawerOpen) {
+      const heading = $("h-workers");
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
     }
     // The lane only grows: when a bay goes away the space stays, so nothing below moves.
     list.style.minHeight = "";
@@ -591,7 +615,10 @@
     keyed($("bulk"), queues, (q) => `${q.status}:${q.queue}`, (q) => el("button", {
       type: "button", "data-focus-key": `bulk-${q.queue}`, onclick: (e) => requeueQueue(e.currentTarget, q.queue, q.status),
     }, `Requeue all ${q.status} in `, el("span", { class: "mono" }, q.queue), el("span", { class: "n" })),
-    ([button], q) => setCell(button.querySelector(".n"), ` (${fmt.format(q.count)})`), null);
+    ([button], q) => {
+      setCell(button.querySelector(".n"), ` (${fmt.format(q.count)})`);
+      button.disabled = false; // a finished request leaves the reused button usable
+    }, null);
   }
 
   async function renderProblems(now) {
@@ -622,6 +649,8 @@
       setCell(c[4].firstChild, line);
       c[4].firstChild.title = line;
       setCell(c[5], job.status === "retrying" ? until(job.run_at, now) : ago(job.finished_at || job.run_at, now));
+      const action = tr.querySelector(".act button");
+      if (action) action.disabled = false;
     }, `No ${state.problemStatus} jobs.`);
   }
 
@@ -852,7 +881,12 @@
     else if (heading) { heading.tabIndex = -1; heading.focus(); }
   });
   let resizeTimer;
+  let lastWidth = window.innerWidth;
   window.addEventListener("resize", () => {
+    // Phones resize the viewport's height while scrolling (the URL bar); only a new width
+    // changes the layout.
+    if (window.innerWidth === lastWidth) return;
+    lastWidth = window.innerWidth;
     clearTimeout(resizeTimer);
     // The layout changed: let the workers lane find its height again.
     resizeTimer = setTimeout(() => { state.baysHeight = 0; if (state.last) renderWorkers(state.last); }, 200);
