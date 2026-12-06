@@ -58,8 +58,5 @@ the package nor in the demo image).
 
 ## Notes
 
-- The PostgreSQL driver is asyncpg; psycopg (LGPL-3.0) is deliberately not used.
-- Transitive dependencies were reviewed as well. Two are MPL-2.0 and stay out of
-  anything pgqueue ships: `certifi` (pulled in by httpx, which is therefore not used --
-  the admin tests use a small built-in ASGI client) and `pathspec`, a dependency of the
-  mypy type checker used only in development and CI, never distributed with pgqueue.
+- Transitive dependencies were reviewed as well. `pathspec` (MPL-2.0) comes in through
+  mypy and is used only in development and CI.

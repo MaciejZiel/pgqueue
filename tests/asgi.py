@@ -1,8 +1,7 @@
-"""A minimal in-process ASGI client.
+"""A minimal in-process ASGI client for the admin tests.
 
-Starlette's TestClient depends on httpx, which pulls in certifi (MPL-2.0).
-The admin tests only need to send a request and read the response, which
-takes a few dozen lines of the ASGI protocol.
+Besides plain requests it can read the first event of a server-sent event
+stream and hang up, which a client that buffers the whole response cannot.
 """
 
 from __future__ import annotations
