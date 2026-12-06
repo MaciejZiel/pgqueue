@@ -19,7 +19,7 @@ from pgqueue import JobContext, PermanentError, PgQueue, Retry, RetryPolicy
 
 QUEUES = ("billing", "emails", "images", "webhooks", "reports")
 
-app = PgQueue(os.environ.get("PGQUEUE_DSN", "postgresql://pgqueue:pgqueue@localhost:56432/pgqueue"))
+app = PgQueue(os.environ.get("PGQUEUE_DSN", "postgresql://pgqueue:pgqueue@localhost:55432/pgqueue"))
 
 rng = random.Random()
 

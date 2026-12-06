@@ -1,18 +1,9 @@
-# `docker compose up` starts the full demo: Postgres, migrations, the admin
-# dashboard on http://localhost:8080, two workers and a producer that keeps
-# enqueueing a realistic mix of jobs (some of which fail on purpose).
+# `docker compose up` starts the demo: Postgres and `python -m demo`, which
+# migrates, serves the dashboard on http://localhost:8080 and runs three worker
+# processes plus a generator that enqueues a mix of jobs (some fail on purpose).
 #
 # For the test suite only Postgres is needed: `docker compose up -d postgres`.
 name: pgqueue
-
-x-app: &app
-  build: .
-  image: pgqueue-demo:latest
-  environment:
-    PGQUEUE_DSN: postgresql://pgqueue:pgqueue@postgres:5432/pgqueue
-  depends_on:
-    migrate:
-      condition: service_completed_successfully
 
 services:
   postgres:
@@ -31,41 +22,19 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
 
-  migrate:
+  demo:
     build: .
     image: pgqueue-demo:latest
-    command: ["pgqueue", "migrate"]
+    command: ["python", "-m", "demo"]
     environment:
       PGQUEUE_DSN: postgresql://pgqueue:pgqueue@postgres:5432/pgqueue
+      DEMO_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:8080:8080"
     depends_on:
       postgres:
         condition: service_healthy
-
-  admin:
-    <<: *app
-    command: ["pgqueue", "admin", "--host", "0.0.0.0", "--port", "8080"]
-    ports:
-      - "8080:8080"
-
-  worker:
-    <<: *app
-    command:
-      - pgqueue
-      - worker
-      - examples.demo:app
-      - --queues=default,emails,images,billing,webhooks
-      - --concurrency=20
-      - --metrics-port=9100
-    deploy:
-      replicas: 2
-    stop_grace_period: 40s
-
-  producer:
-    <<: *app
-    command: ["python", "-m", "examples.producer"]
-    environment:
-      PGQUEUE_DSN: postgresql://pgqueue:pgqueue@postgres:5432/pgqueue
-      PRODUCER_RATE: "15"
+    stop_grace_period: 20s
 
   # Only for `make bench`: the broker for the Celery comparison. Valkey is the
   # BSD-3-Clause fork of Redis; persistence is off, as in a typical speed-first setup.

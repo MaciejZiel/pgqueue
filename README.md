@@ -102,9 +102,9 @@ option; [When to use something else](#when-to-use-something-else) covers the res
 $ docker compose up
 ```
 
-That builds one image and starts Postgres, runs the migrations, and launches the dashboard
-on <http://localhost:8080>, two workers and a producer. The demo tasks in
-[`examples/demo.py`](examples/demo.py) fail the way real ones do: flaky SMTP, a payment
+That builds one image, starts Postgres and runs `python -m demo`: the dashboard on
+<http://localhost:8080>, three workers and a job generator. The demo tasks in
+[`demo/tasks.py`](demo/tasks.py) fail the way real ones do: flaky SMTP, a payment
 provider answering `429` (`Retry`), declined cards (`PermanentError`) and a webhook endpoint
 that times out often enough to fill the dead-letter state, so there is something to look at
 and requeue. `docker compose down -v` removes everything.
@@ -547,8 +547,8 @@ full suite against Postgres 16, 17 and 18, runs the suite once more with every d
 lowest version `pyproject.toml` allows (`uv sync --resolution lowest-direct`), and builds the
 demo image. `uv.lock` pins the exact versions everything else uses.
 
-Project layout: `src/pgqueue` (library, CLI, admin), `tests`, `examples` (the compose demo),
-`demo` (the demo: workload, workers, read-only server), `bench` (benchmarks).
+Project layout: `src/pgqueue` (library, CLI, admin), `tests`,
+`demo` (the demo: workload, workers, dashboard), `bench` (benchmarks).
 
 ## Changelog
 
