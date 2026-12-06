@@ -7,12 +7,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_BANNER = (
-    "Live demo: a synthetic workload runs on a single PostgreSQL. Traffic comes in bursts, "
-    "some jobs fail and retry, and every couple of minutes a worker is killed with SIGKILL "
-    "to show lease recovery. This page is read-only."
-)
-
 
 def _float(env: Mapping[str, str], name: str, default: float) -> float:
     raw = env.get(name)
@@ -27,12 +21,8 @@ def _int(env: Mapping[str, str], name: str, default: int) -> int:
 @dataclass(frozen=True, slots=True)
 class Settings:
     dsn: str
-    read_only_dsn: str | None = None
-    """Used by the public dashboard when set: a role that can only SELECT."""
     host: str = "127.0.0.1"
     port: int = 8080
-    root_path: str = ""
-    banner: str = DEFAULT_BANNER
 
     workers: int = 3
     concurrency: int = 8
@@ -64,14 +54,10 @@ class Settings:
                 "set PGQUEUE_DSN, e.g. postgresql://demo:secret@127.0.0.1/pgqueue_demo"
             )
         defaults = cls(dsn=dsn)
-        root_path = env.get("DEMO_ROOT_PATH", "").strip().rstrip("/")
         return cls(
             dsn=dsn,
-            read_only_dsn=env.get("PGQUEUE_READONLY_DSN") or None,
             host=env.get("DEMO_HOST", defaults.host),
             port=_int(env, "DEMO_PORT", defaults.port),
-            root_path=root_path,
-            banner=env.get("DEMO_BANNER", defaults.banner),
             workers=_int(env, "DEMO_WORKERS", defaults.workers),
             concurrency=_int(env, "DEMO_CONCURRENCY", defaults.concurrency),
             lease_seconds=_float(env, "DEMO_LEASE_SECONDS", defaults.lease_seconds),

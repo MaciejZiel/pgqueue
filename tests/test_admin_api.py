@@ -155,9 +155,6 @@ async def test_dashboard_page_and_assets_are_served(client: Client) -> None:
     assert "pgqueue" in page.text
     assert "static/dashboard.js" in page.text
 
-    # An operator's dashboard has no tutorial; create_app(explainer=True) adds it.
-    assert "How it works" not in page.text
-
     # Until the first snapshot arrives the page knows nothing about jobs or workers, so it must not
     # claim there are none: if the API is down, "No worker has checked in" would be a lie.
     assert "No worker has checked in" not in page.text

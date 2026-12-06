@@ -51,9 +51,8 @@ class ThroughputPoint(BaseModel):
 
 class WorkerOut(BaseModel):
     id: str
-    hostname: str | None
-    """``None`` on the public dashboard, which shows a stable label as ``id`` instead."""
-    pid: int | None
+    hostname: str
+    pid: int
     queues: list[str]
     concurrency: int
     lease_seconds: float

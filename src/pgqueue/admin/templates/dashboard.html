@@ -23,13 +23,10 @@
       {% if read_only %}<span class="badge" title="No endpoint that changes state is exposed">read-only</span>{% endif %}
     </div>
     <div class="status">
-      {% if explainer %}<a class="nav-link" href="#how">How it works</a>{% endif %}
       <span class="live"><span id="live-dot" class="dot" aria-hidden="true"></span><span id="live-text" role="status">connecting…</span></span>
       <button id="pause" type="button" aria-pressed="false">Pause</button>
     </div>
   </header>
-
-  {% if banner %}<p class="banner">{{ banner }}</p>{% endif %}
 
   <main id="main">
     <section class="panel summary" aria-label="Headline numbers">
@@ -173,115 +170,6 @@
         </table>
       </div>
     </section>
-{% if explainer %}
-    <section class="panel explainer" id="how" aria-labelledby="h-how">
-      <div class="panel-head"><h2 id="h-how">How it works</h2></div>
-      <p class="lede">
-        Every job is a row in one PostgreSQL table, and there is no separate broker. Workers find
-        work with <code>SKIP LOCKED</code>, keep it with leases and wake up on <code>NOTIFY</code>.
-      </p>
-
-      <figure class="diagram">
-        <svg viewBox="0 0 760 270" role="img" aria-labelledby="diagram-title diagram-desc">
-          <title id="diagram-title">Producers insert jobs into PostgreSQL; workers claim them with SKIP LOCKED</title>
-          <desc id="diagram-desc">
-            Producers insert rows into the pgqueue_jobs table. A trigger sends NOTIFY to idle workers.
-            Workers claim rows with SELECT FOR UPDATE SKIP LOCKED, extend their leases with heartbeats,
-            and write the result back. A reaper recovers jobs whose lease expired.
-          </desc>
-          <defs>
-            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-              <path d="M0 0 L10 5 L0 10 z" class="arrowhead"/>
-            </marker>
-            <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-              <path d="M0 0 L10 5 L0 10 z" class="arrowhead muted"/>
-            </marker>
-          </defs>
-          <g class="node">
-            <rect x="10" y="20" width="140" height="64" rx="10"/>
-            <text x="80" y="48" class="t1">producers</text>
-            <text x="80" y="66" class="t2">enqueue() · cron</text>
-          </g>
-          <g class="node db">
-            <rect x="260" y="10" width="250" height="250" rx="14"/>
-            <text x="385" y="34" class="t1">PostgreSQL</text>
-            <rect x="280" y="48" width="210" height="64" rx="8" class="inner"/>
-            <text x="385" y="74" class="t1">pgqueue_jobs</text>
-            <text x="385" y="94" class="t2">partial index on ready jobs</text>
-            <rect x="280" y="126" width="210" height="44" rx="8" class="inner"/>
-            <text x="385" y="153" class="t2">trigger → NOTIFY pgqueue_jobs</text>
-            <rect x="280" y="184" width="210" height="62" rx="8" class="inner"/>
-            <text x="385" y="210" class="t1">pgqueue_workers</text>
-            <text x="385" y="230" class="t2">heartbeats · leases</text>
-          </g>
-          <g class="node">
-            <rect x="620" y="14" width="130" height="66" rx="10"/>
-            <text x="685" y="42" class="t1">worker A</text>
-            <text x="685" y="60" class="t2">claim · run · ack</text>
-            <rect x="620" y="100" width="130" height="66" rx="10"/>
-            <text x="685" y="128" class="t1">worker B</text>
-            <text x="685" y="146" class="t2">claim · run · ack</text>
-            <rect x="620" y="186" width="130" height="66" rx="10"/>
-            <text x="685" y="214" class="t1">worker C</text>
-            <text x="685" y="232" class="t2">claim · run · ack</text>
-          </g>
-          <path d="M150 52 H258" class="edge" marker-end="url(#arrow)"/>
-          <text x="204" y="44" class="t3">1 · INSERT</text>
-          <path d="M618 38 L492 68" class="edge" marker-end="url(#arrow)"/>
-          <text x="566" y="26" class="t3" text-anchor="middle">3 · SKIP LOCKED</text>
-          <path d="M490 150 L618 126" class="edge dashed" marker-end="url(#arrow-muted)"/>
-          <path d="M490 154 L618 200" class="edge dashed" marker-end="url(#arrow-muted)"/>
-          <text x="572" y="167" class="t3 muted" text-anchor="middle">2 · NOTIFY</text>
-          <path d="M618 244 L492 222" class="edge" marker-end="url(#arrow)"/>
-          <text x="556" y="262" class="t3" text-anchor="middle">4 · heartbeat</text>
-        </svg>
-        <figcaption>Solid arrows are SQL statements, dashed arrows are LISTEN/NOTIFY wake-ups.</figcaption>
-      </figure>
-
-      <div class="notes">
-        <article>
-          <h3>SKIP LOCKED claiming</h3>
-          <p>
-            Workers claim a batch of jobs with <code>SELECT … FOR UPDATE SKIP LOCKED</code> inside a single
-            <code>UPDATE</code>. Rows another worker already holds are skipped instead of waited on, so
-            any number of workers pull different jobs at once and never block each other.
-          </p>
-          <pre><code>UPDATE pgqueue_jobs SET status = 'running', …
-FROM (SELECT id FROM pgqueue_jobs
-      WHERE status IN ('queued','retrying')
-        AND run_at &lt;= now()
-      ORDER BY priority DESC, run_at, id
-      LIMIT 8
-      FOR UPDATE SKIP LOCKED) AS next</code></pre>
-        </article>
-        <article>
-          <h3>Leases and crash recovery</h3>
-          <p>
-            A running job holds a lease that its worker extends with heartbeats. If a worker dies,
-            its leases run out and a reaper in every other worker puts the jobs back with the attempt
-            counted. A result is accepted only from the current lease holder, so a stalled worker
-            cannot overwrite a newer one (fencing).
-          </p>
-        </article>
-        <article>
-          <h3>LISTEN / NOTIFY</h3>
-          <p>
-            A trigger sends <code>NOTIFY</code> on every insert, so idle workers wake in milliseconds
-            instead of waiting for the next poll. Polling stays as the fallback: a lost notification
-            costs latency, never a job.
-          </p>
-        </article>
-        <article>
-          <h3>Retries and dead letters</h3>
-          <p>
-            Failed attempts are retried with capped exponential backoff and jitter. A task may ask for a
-            specific delay (<code>Retry-After</code>) or fail permanently. Jobs that use up every attempt
-            end up <em>dead</em> and stay visible until someone requeues them.
-          </p>
-        </article>
-      </div>
-    </section>
-{% endif %}
   </main>
 
   <footer class="footer">

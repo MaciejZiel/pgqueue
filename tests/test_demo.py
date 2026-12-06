@@ -55,14 +55,13 @@ def test_settings_defaults_and_overrides() -> None:
     env = {
         "PGQUEUE_DSN": "postgresql://x/y",
         "DEMO_PORT": "9000",
-        "DEMO_ROOT_PATH": "/queue/",
         "DEMO_RATE": "2.5",
         "DEMO_CRASH_EVERY": "0",
     }
 
     settings = Settings.from_env(env)
 
-    assert (settings.port, settings.root_path, settings.rate) == (9000, "/queue", 2.5)
+    assert (settings.port, settings.rate) == (9000, 2.5)
     assert settings.crash_every == 0
     assert settings.workers == 3
     assert settings.host == "127.0.0.1"
@@ -316,22 +315,18 @@ def test_the_supervisor_never_kills_the_last_worker(settings: Settings) -> None:
 # -- server -----------------------------------------------------------------------------------
 
 
-async def test_the_public_app_is_read_only_and_explains_itself(
-    demo_app: PgQueue, settings: Settings
-) -> None:
-    app = build_app(replace(settings, banner="Public demo"), background=False)
+async def test_the_demo_serves_the_full_admin(demo_app: PgQueue, settings: Settings) -> None:
+    job_id = await demo_app.enqueue("billing.charge", {"invoice_id": 1, "amount_cents": 100})
+    await demo_app.pool.execute("UPDATE pgqueue_jobs SET status = 'dead' WHERE id = $1", job_id)
+    app = build_app(settings, background=False)
     client = Client(app)
     async with app.router.lifespan_context(app):
         page = await client.get("/")
         live = await client.get("/api/live")
-        requeue = await client.post("/api/jobs/1/requeue", headers={"X-PgQueue-Action": "1"})
-        bulk = await client.post("/api/queues/billing/requeue", {"status": "dead"})
+        requeue = await client.post(
+            f"/api/jobs/{job_id}/requeue", headers={"X-PgQueue-Action": "1"}
+        )
 
     assert page.status == 200
-    assert "Public demo" in page.text
-    assert "How it works" in page.text  # the explainer is for demo visitors
-    assert live.json()["read_only"] is True
-    assert requeue.status in (404, 405)
-    assert bulk.status in (403, 404, 405)
-    routes = {getattr(route, "path", "") for route in app.routes}
-    assert not any("requeue" in path for path in routes)
+    assert live.json()["read_only"] is False
+    assert requeue.status == 200

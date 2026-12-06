@@ -160,17 +160,6 @@ a { color: var(--accent); text-underline-offset: 2px; }
 #live-text.error { color: var(--failed-text); }
 /* Connection lost: the last figures stay visible but dimmed, so they do not pass for live ones. */
 [data-stale="true"] main { opacity: 0.55; transition: opacity 200ms ease-out; }
-.nav-link { color: var(--text-2); text-decoration: none; }
-.nav-link:hover { color: var(--accent); text-decoration: underline; }
-
-.banner {
-  margin: 0;
-  padding: var(--space-2) var(--space-5);
-  font-size: var(--fs-meta);
-  color: var(--text);
-  background: var(--surface-sunken);
-  border-bottom: 1px solid var(--border);
-}
 
 /* -- layout ------------------------------------------------------------------------------------ */
 
@@ -487,37 +476,12 @@ pre.error { color: var(--failed-text); }
   transform: translateX(-50%);
 }
 
-/* -- "How it works" (demo only) ---------------------------------------------------------------- */
-
-.explainer .lede { max-width: 70ch; margin: 0 0 var(--space-3); color: var(--text-2); font-size: 1rem; }
-.diagram { margin: 0 0 var(--space-5); }
-.diagram svg { display: block; width: 100%; max-width: 860px; height: auto; margin: 0 auto; }
-.diagram figcaption { margin-top: var(--space-1); color: var(--text-2); font-size: var(--fs-meta); text-align: center; }
-.diagram .node rect { fill: var(--surface-sunken); stroke: var(--border); stroke-width: 1.2; }
-.diagram .node.db > rect:first-child { fill: color-mix(in srgb, var(--accent) 7%, var(--surface)); stroke: var(--accent); }
-.diagram .node rect.inner { fill: var(--surface); stroke: var(--border); }
-.diagram text { fill: var(--text); text-anchor: middle; }
-.diagram .t1 { font: 600 13px var(--sans); }
-.diagram .t2 { font: 11.5px var(--mono); fill: var(--text-2); }
-.diagram .t3 { font: 600 11.5px var(--sans); fill: var(--accent); }
-.diagram .edge { fill: none; stroke: var(--accent); stroke-width: 1.6; }
-.diagram .edge.dashed { stroke: var(--text-2); stroke-dasharray: 5 4; }
-.diagram .arrowhead { fill: var(--accent); }
-.diagram .arrowhead.muted, .diagram .t3.muted { fill: var(--text-2); }
-.notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--space-4) var(--space-6); }
-.notes article { min-width: 0; }
-.notes h3 { margin: 0 0 var(--space-1); font-size: var(--fs-heading); }
-.notes p { max-width: 65ch; margin: 0 0 var(--space-2); color: var(--text-2); font-size: 1rem; }
-.notes code { color: var(--text); }
-.notes pre { max-height: none; overflow-x: auto; white-space: pre; }
-
 /* -- small screens ----------------------------------------------------------------------------- */
 
 @media (max-width: 640px) {
   main { padding: var(--space-3) var(--space-3) var(--space-5); gap: var(--space-3); }
   .topbar { flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2) var(--space-3); }
   .status { gap: var(--space-3); }
-  .banner { padding: var(--space-2) var(--space-3); }
   .footer { padding: 0 var(--space-3) var(--space-5); }
   .panel { padding: var(--space-3); }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }

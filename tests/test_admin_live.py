@@ -22,7 +22,7 @@ ACTION = {"X-PgQueue-Action": "1"}
 
 @pytest_asyncio.fixture
 async def read_only(app: PgQueue) -> AsyncIterator[FastAPI]:
-    admin_app = create_app(app.dsn, read_only=True, banner="Live demo")
+    admin_app = create_app(app.dsn, read_only=True)
     yield admin_app
     await admin_app.state.feed.close()
     await admin_app.state.engine.dispose()
@@ -60,7 +60,25 @@ async def test_read_only_mode_has_no_mutating_endpoints(app: PgQueue, read_only:
     assert (await client.get(f"/api/jobs/{job_id}")).status == 200
     page = (await client.get("/")).text
     assert 'data-read-only="true"' in page
-    assert "Live demo" in page
+
+
+async def test_read_only_mode_shows_the_same_job_and_worker_details(
+    app: PgQueue, read_only: FastAPI
+) -> None:
+    traceback = 'Traceback (most recent call last):\n  File "/srv/app/jobs.py"\nRuntimeError: boom'
+    worker_id = "host-1:4242:abc123"
+    job_id = await app.enqueue("demo.task", {}, max_attempts=1)
+    await app.store.register_worker(worker_id, queues=["default"], concurrency=1, lease_seconds=30)
+    [job] = await app.store.claim(["default"], limit=1, worker_id=worker_id, lease_seconds=30)
+    await app.store.fail(job, worker_id, status=JobStatus.DEAD, error=traceback)
+    client = Client(read_only)
+
+    stored = (await client.get(f"/api/jobs/{job_id}")).json()
+    [worker] = (await client.get("/api/live")).json()["workers"]
+
+    assert (stored["last_error"], stored["locked_by"]) == (traceback, worker_id)
+    assert worker["id"] == worker_id
+    assert worker["hostname"] is not None
 
 
 async def test_default_mode_keeps_the_actions(app: PgQueue, admin: FastAPI) -> None:
