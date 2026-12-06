@@ -32,64 +32,55 @@
     <section class="panel summary" aria-label="Headline numbers">
       <dl class="kpis">
         <div class="kpi">
-          <dt>Throughput</dt>
-          <dd class="value" id="kpi-rate">–</dd>
-          <dd class="unit">jobs per second</dd>
-        </div>
-        <div class="kpi">
-          <dt>Pickup latency</dt>
-          <dd class="value" id="kpi-pickup">–</dd>
-          <dd class="unit">p50 / p95 · due to claimed</dd>
-        </div>
-        <div class="kpi">
-          <dt>Run time</dt>
-          <dd class="value" id="kpi-run">–</dd>
-          <dd class="unit">p50 / p95 · handler</dd>
-        </div>
-        <div class="kpi">
           <dt>Waiting</dt>
-          <dd class="value" id="kpi-ready">–</dd>
+          <dd class="value" id="kpi-waiting">–</dd>
           <dd class="unit">queued and retrying</dd>
         </div>
         <div class="kpi">
-          <dt>Running</dt>
-          <dd class="value" id="kpi-running">–</dd>
-          <dd class="unit">holding a lease</dd>
+          <dt>Oldest wait</dt>
+          <dd class="value" id="kpi-wait">–</dd>
+          <dd class="unit">due, not yet claimed</dd>
         </div>
         <div class="kpi">
-          <dt>Retries</dt>
-          <dd class="value" id="kpi-retries">–</dd>
-          <dd class="unit">last 60 s</dd>
+          <dt>Dead or failed</dt>
+          <dd class="value" id="kpi-stopped">–</dd>
+          <dd class="unit">will not run again</dd>
         </div>
         <div class="kpi">
-          <dt>Failed</dt>
-          <dd class="value" id="kpi-failed">–</dd>
-          <dd class="unit">last 60 s</dd>
+          <dt>Workers</dt>
+          <dd class="value" id="kpi-workers">–</dd>
+          <dd class="unit" id="kpi-workers-unit">alive</dd>
         </div>
       </dl>
     </section>
 
     <section class="panel" aria-labelledby="h-throughput">
       <div class="panel-head">
-        <h2 id="h-throughput">Throughput <span class="muted">finished jobs per second, last two minutes</span></h2>
+        <h2 id="h-throughput">Throughput</h2>
         <div class="legend">
           <span><i class="swatch succeeded"></i>succeeded</span>
           <span><i class="swatch failed"></i>failed or dead</span>
         </div>
       </div>
+      <dl class="stats">
+        <div><dt>Finished</dt><dd id="stat-rate">–</dd><dd class="unit">jobs per second</dd></div>
+        <div><dt>Pickup</dt><dd id="stat-pickup">–</dd><dd class="unit">p50 / p95, due to claimed</dd></div>
+        <div><dt>Run time</dt><dd id="stat-run">–</dd><dd class="unit">p50 / p95, in the handler</dd></div>
+        <div><dt>Retries</dt><dd id="stat-retries">–</dd><dd class="unit">last 60 s</dd></div>
+      </dl>
       <div class="chart" id="chart" role="img" aria-label="Throughput chart"></div>
     </section>
 
     <section class="panel" aria-labelledby="h-queues">
-      <div class="panel-head"><h2 id="h-queues">Queues <span class="muted">lag is the age of the oldest job that is due but not claimed</span></h2></div>
+      <div class="panel-head"><h2 id="h-queues">Queues</h2></div>
       <div class="table-wrap">
         <table class="queues">
           <thead>
             <tr>
               <th>Queue</th><th class="num">Waiting</th><th class="num">Running</th>
               <th class="num">Retrying</th><th class="num">Dead or failed</th>
-              <th class="num">Lag</th>
-              <th class="spark-col">Waiting, last two minutes</th>
+              <th class="num">Oldest wait</th>
+              <th class="spark-col">Due, last 2 min</th>
             </tr>
           </thead>
           <tbody id="queues">
@@ -126,7 +117,7 @@
 
     <div class="grid">
       <section class="panel" aria-labelledby="h-workers">
-        <div class="panel-head"><h2 id="h-workers">Workers <span class="muted" id="workers-count"></span></h2></div>
+        <div class="panel-head"><h2 id="h-workers">Workers</h2></div>
         <div class="table-wrap">
           <table>
             <thead>
@@ -140,15 +131,13 @@
       </section>
 
       <section class="panel" aria-labelledby="h-feed">
-        <div class="panel-head"><h2 id="h-feed">Live job feed <span class="muted">newest first</span></h2></div>
+        <div class="panel-head"><h2 id="h-feed">Live job feed</h2></div>
         <ol class="feed" id="feed"><li class="empty">Loading…</li></ol>
       </section>
     </div>
 
     <section class="panel" aria-labelledby="h-leases">
-      <div class="panel-head">
-        <h2 id="h-leases">Running jobs <span class="muted">each holds a lease that its worker keeps extending</span></h2>
-      </div>
+      <div class="panel-head"><h2 id="h-leases">Running jobs</h2></div>
       <div class="table-wrap">
         <table>
           <thead>

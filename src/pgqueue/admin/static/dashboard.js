@@ -2,8 +2,10 @@
 
 (() => {
   const POLL_MS = 2000;
-  const HISTORY = 120;
+  const STALE_MS = 3500; // no snapshot for this long: the page is not live, find out why
   const PROBLEMS_EVERY = 4; // refresh the problems table every Nth snapshot
+  const FEED_ITEMS = 12;
+  const FRESH_MAX = 3; // highlight at most this many new feed rows per update
   const READ_ONLY = document.body.dataset.readOnly === "true";
   const ACTION_HEADERS = { "X-PgQueue-Action": "1" };
   const state = {
@@ -13,25 +15,26 @@
     pollTimer: null,
     last: null,
     ticks: 0,
-    depth: new Map(), // queue -> recent depth samples, kept in the browser
+    problemCount: null,
+    levels: new Map(), // meter key -> level shown last, so a re-rendered bar moves from there
     seenFeed: new Set(),
     firstFeed: true,
     drawerJob: null,
     drawerReturn: null,
     lastAt: null,
+    since: Date.now(), // when the current connection attempt started
+    checking: false,
   };
   const $ = (id) => document.getElementById(id);
   const fmt = new Intl.NumberFormat();
   const NS = "http://www.w3.org/2000/svg";
 
-  // -- helpers ------------------------------------------------------------------------------
 
   function el(tag, attrs = {}, ...children) {
     const node = document.createElement(tag);
     for (const [key, value] of Object.entries(attrs)) {
       if (key === "class") node.className = value;
       else if (key === "style") Object.assign(node.style, value); // CSSOM, not a style attribute (CSP)
-      else if (key === "level") node.style.setProperty("--level", String(value)); // meter fill, 0..1
       else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
       else if (value !== null && value !== undefined) node.setAttribute(key, value);
     }
@@ -62,7 +65,7 @@
 
   function until(iso, now) {
     const seconds = (new Date(iso) - now) / 1000;
-    if (seconds <= 0) return "due";
+    if (seconds < 0.5) return "due now";
     if (seconds < 60) return `in ${Math.round(seconds)}s`;
     if (seconds < 3600) return `in ${Math.round(seconds / 60)}m`;
     return `in ${Math.round(seconds / 3600)}h`;
@@ -108,10 +111,25 @@
 
   const jobLink = (id) => el("button", { type: "button", class: "link", "data-focus-key": `job-${id}`, onclick: (event) => openJob(id, event.currentTarget) }, `#${id}`);
 
-  function meter(level, label, fillClass = "") {
-    return el("div", { class: "meter" },
-      el("div", { class: "track" }, el("div", { class: `fill ${fillClass}`, level: Math.max(0, Math.min(1, level)) })),
-      el("span", { class: "label" }, label));
+  // A meter is rebuilt with each snapshot. Its fill is created at the level shown last and
+  // moved to the new one by settleMeters(), after the browser has seen the old level.
+  const pendingMeters = [];
+
+  function meter(key, level, label, fillClass = "") {
+    const target = Math.max(0, Math.min(1, level));
+    const fill = el("div", { class: `fill ${fillClass}` });
+    fill.style.setProperty("--level", String(state.levels.get(key) ?? target));
+    state.levels.set(key, target);
+    pendingMeters.push([key, fill, target]);
+    return el("div", { class: "meter" }, el("div", { class: "track" }, fill), el("span", { class: "label" }, label));
+  }
+
+  function settleMeters() {
+    const shown = new Set(pendingMeters.map(([key]) => key));
+    for (const key of state.levels.keys()) if (!shown.has(key)) state.levels.delete(key);
+    if (!pendingMeters.length) return;
+    void document.body.offsetHeight; // commit the starting levels so the change transitions
+    for (const [, fill, target] of pendingMeters.splice(0)) fill.style.setProperty("--level", String(target));
   }
 
   function toast(message) {
@@ -132,26 +150,31 @@
     return response.json();
   }
 
-  // -- headline numbers -----------------------------------------------------------------------
+
+  function setText(id, text, cls) {
+    const node = $(id);
+    if (node.textContent !== text) node.textContent = text;
+    if (cls !== undefined) node.classList.toggle(cls[0], cls[1]);
+  }
 
   function renderKpis(data) {
     const t = data.totals;
     const s = data.stats;
-    $("kpi-rate").textContent = s.jobs_per_second.toFixed(1);
-    $("kpi-pickup").textContent = pair(s.pickup);
-    $("kpi-run").textContent = pair(s.run);
-    $("kpi-ready").textContent = fmt.format(t.queued + t.retrying);
-    $("kpi-running").textContent = fmt.format(t.running);
-    $("kpi-retries").textContent = fmt.format(s.retries);
-    $("kpi-failed").textContent = fmt.format(s.failures);
-    // Colour only numbers that need attention; a zero is not a warning.
-    $("kpi-retries").className = `value ${s.retries ? "retrying" : ""}`;
-    $("kpi-failed").className = `value ${s.failures ? "failed" : ""}`;
+    const stopped = t.dead + t.failed;
     const alive = data.workers.filter((w) => w.alive).length;
-    $("workers-count").textContent = `${alive} alive`;
+    const lost = data.workers.length - alive;
+    // Colour only numbers that need attention; a zero is not a warning.
+    setText("kpi-waiting", fmt.format(t.queued + t.retrying));
+    setText("kpi-wait", data.queues.length ? seconds(Math.max(...data.queues.map((q) => q.lag_seconds))) : "–");
+    setText("kpi-stopped", fmt.format(stopped), ["failed", stopped > 0]);
+    setText("kpi-workers", fmt.format(alive), ["failed", data.workers.length > 0 && alive === 0]);
+    setText("kpi-workers-unit", lost ? `alive, ${lost} lost` : "alive", ["failed", lost > 0]);
+    setText("stat-rate", s.jobs_per_second.toFixed(1));
+    setText("stat-pickup", pair(s.pickup));
+    setText("stat-run", pair(s.run));
+    setText("stat-retries", fmt.format(s.retries));
   }
 
-  // -- throughput chart -----------------------------------------------------------------------
 
   // Four gridline steps of 1, 2, 2.5 or 5 x 10^n (at least 1), so tick labels stay round.
   function niceMax(value) {
@@ -215,19 +238,18 @@
     host.querySelectorAll(".tooltip").forEach((n) => n.remove());
   }
 
-  // -- queues ---------------------------------------------------------------------------------
 
-  function sparkline(samples) {
+  // One sample per second over the throughput window, computed by the server.
+  function sparkline(samples, length) {
     const w = 200;
-    const h = 28;
-    const max = Math.max(5, ...samples);
-    const step = w / (HISTORY - 1);
-    const offset = (HISTORY - samples.length) * step;
-    const pts = samples.map((v, i) => [offset + i * step, h - 2 - (v / max) * (h - 4)]);
+    const h = 24;
+    const values = samples.length ? samples : new Array(length).fill(0);
+    const max = Math.max(5, ...values);
+    const step = w / Math.max(1, values.length - 1);
+    const pts = values.map((v, i) => [i * step, h - 2 - (v / max) * (h - 4)]);
     const line = pts.map(([px, py], i) => `${i ? "L" : "M"}${px.toFixed(1)} ${py.toFixed(1)}`).join(" ");
-    const area = `${line} L${pts[pts.length - 1][0].toFixed(1)} ${h} L${pts[0][0].toFixed(1)} ${h} Z`;
+    const area = `${line} L${w} ${h} L0 ${h} Z`;
     const root = svg("svg", { class: "spark", viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", "aria-hidden": "true" });
-    // The baseline spans the full two minutes; history fills in from the right since page load.
     root.append(svg("line", { class: "base", x1: 0, x2: w, y1: h - 1, y2: h - 1 }), svg("path", { class: "area", d: area }), svg("path", { class: "line", d: line }));
     return root;
   }
@@ -235,10 +257,6 @@
   function renderQueues(data) {
     const rows = data.queues.map((q) => {
       const waiting = q.counts.queued + q.counts.retrying;
-      const history = state.depth.get(q.queue) || [];
-      history.push(waiting);
-      if (history.length > HISTORY) history.shift();
-      state.depth.set(q.queue, history);
       return el("tr", {},
         el("td", { class: "queue" }, q.queue),
         num(waiting),
@@ -246,12 +264,11 @@
         num(q.counts.retrying, "retrying"),
         num(q.counts.dead + q.counts.failed, "failed"),
         el("td", { class: "num" }, seconds(q.lag_seconds)),
-        el("td", { class: "spark-col" }, sparkline(history)));
+        el("td", { class: "spark-col" }, sparkline(data.backlog[q.queue] || [], data.stats.window_seconds)));
     });
     replaceRows($("queues"), rows, 7, ["No jobs yet. Jobs show up here once something calls ", el("code", {}, "enqueue()"), "."]);
   }
 
-  // -- workers and leases ---------------------------------------------------------------------
 
   function renderWorkers(data) {
     const now = new Date(data.now);
@@ -262,7 +279,7 @@
           el("span", { class: "worker-id", title: w.hostname ? `${w.id} · ${w.hostname} pid ${w.pid}` : w.id }, shortId(w.id)),
           el("span", { class: "worker-queues" }, `${w.queues.join(", ")} · lease ${w.lease_seconds}s`)),
         el("td", { class: `num ${w.alive ? "" : "stale"}` }, age < 1.5 ? "just now" : `${age.toFixed(0)}s ago`),
-        el("td", {}, meter(w.in_flight / w.concurrency, `${w.in_flight} of ${w.concurrency}`)),
+        el("td", {}, meter(`slots-${w.id}`, w.in_flight / w.concurrency, `${w.in_flight} of ${w.concurrency}`)),
         num(w.processed),
         num(w.failed, "failed"));
     });
@@ -284,19 +301,21 @@
         el("td", { class: "num" }, `${job.attempts} of ${job.max_attempts}`),
         // The snapshot's clock is read before the query, so a job claimed meanwhile looks a few ms in the future.
         el("td", { class: "num" }, seconds(Math.max(0, (now - new Date(job.started_at)) / 1000))),
-        el("td", {}, meter(level, left > 0 ? `${left.toFixed(0)} s` : "expired", `lease ${level < 0.35 ? "low" : ""}`)));
+        el("td", {}, meter(`lease-${job.id}-${job.attempts}`, level, left > 0 ? `${left.toFixed(0)} s` : "expired", `lease ${level < 0.35 ? "low" : ""}`)));
     });
     replaceRows($("leases"), rows, 7, "Nothing is running right now.");
   }
 
-  // -- feed, problems, schedules ---------------------------------------------------------------
 
   function renderFeed(data) {
     const now = new Date(data.now);
-    const items = data.feed.map((item) => {
-      const key = `${item.id}:${item.status}:${item.attempts}`;
-      const fresh = !state.firstFeed && !state.seenFeed.has(key);
-      state.seenFeed.add(key);
+    const feed = data.feed.slice(0, FEED_ITEMS);
+    const keys = feed.map((item) => `${item.id}:${item.status}:${item.attempts}`);
+    const unseen = keys.filter((key) => !state.seenFeed.has(key)).length;
+    const highlight = !state.firstFeed && unseen <= FRESH_MAX;
+    const items = feed.map((item, i) => {
+      const fresh = highlight && !state.seenFeed.has(keys[i]);
+      state.seenFeed.add(keys[i]);
       const detail = item.status === "succeeded" && item.duration !== null
         ? `${seconds(item.duration)}`
         : `attempt ${item.attempts} of ${item.max_attempts}`;
@@ -346,7 +365,14 @@
   }
 
   async function renderProblems(now) {
-    const page = await api(`api/jobs?status=${state.problemStatus}&limit=15`);
+    const panel = $("problems-panel");
+    panel.setAttribute("aria-busy", "true");
+    let page;
+    try {
+      page = await api(`api/jobs?status=${state.problemStatus}&limit=15`);
+    } finally {
+      panel.removeAttribute("aria-busy");
+    }
     const rows = page.jobs.map((job) =>
       el("tr", {},
         el("td", { class: "num" }, jobLink(job.id)),
@@ -361,7 +387,6 @@
     replaceRows($("problems"), rows, READ_ONLY ? 6 : 7, `No ${state.problemStatus} jobs.`);
   }
 
-  // -- actions (only in the full admin, never in a read-only deployment) -------------------------
 
   async function requeueJob(button, id) {
     button.disabled = true;
@@ -376,6 +401,8 @@
   }
 
   async function requeueQueue(button, queue, status) {
+    const count = state.last?.queues.find((q) => q.queue === queue)?.counts[status] ?? 0;
+    if (!window.confirm(`Requeue all ${fmt.format(count)} ${status} job(s) in ${queue}?`)) return;
     button.disabled = true;
     try {
       const result = await api(`api/queues/${encodeURIComponent(queue)}/requeue?status=${status}`, {
@@ -405,13 +432,13 @@
     $("drawer-payload").textContent = JSON.stringify(job.payload, null, 2);
     $("drawer-result").textContent = job.result === null ? "–" : JSON.stringify(job.result, null, 2);
     $("drawer-error").textContent = job.last_error || "–";
+    $("drawer-error").classList.toggle("error", Boolean(job.last_error));
     state.drawerJob = job.id;
     const drawer = $("drawer");
     if (!drawer.open) drawer.showModal(); // modal: focus stays inside, Escape closes it
     $("drawer-close").focus();
   }
 
-  // -- live updates: server-sent events, with polling as the fallback ---------------------------
 
   function render(data) {
     state.last = data;
@@ -423,7 +450,13 @@
     renderFeed(data);
     renderPeriodic(data);
     renderTabs(data);
-    if (state.ticks++ % PROBLEMS_EVERY === 0) renderProblems(new Date(data.now)).catch(() => {});
+    settleMeters();
+    // Refresh the problems list now and then, and at once when its count changes.
+    const count = data.totals[state.problemStatus] || 0;
+    if (state.ticks++ % PROBLEMS_EVERY === 0 || count !== state.problemCount) {
+      state.problemCount = count;
+      renderProblems(new Date(data.now)).catch(() => {});
+    }
   }
 
   const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -469,8 +502,28 @@
     if (!state.paused && !state.source) state.pollTimer = setTimeout(poll, POLL_MS);
   }
 
+  // A stream can stay open while the server has nothing to send (the database is down, say).
+  // After STALE_MS without a snapshot, ask api/live directly: it either answers, and the stream
+  // is restarted, or says what is wrong.
+  async function watchdog() {
+    if (state.paused || document.hidden || state.checking) return;
+    if (Date.now() - Math.max(state.lastAt ?? 0, state.since) < STALE_MS) return;
+    state.checking = true;
+    try {
+      const data = await api("api/live");
+      receive(data, "polling");
+      if (state.source) connect();
+    } catch (error) {
+      connectionLost(`disconnected (${error.message})`);
+      state.since = Date.now();
+    } finally {
+      state.checking = false;
+    }
+  }
+
   function connect() {
     stop();
+    state.since = Date.now();
     if (typeof EventSource === "undefined") { poll(); return; }
     const source = new EventSource("api/stream");
     state.source = source;
@@ -553,5 +606,6 @@
     if (document.hidden) stop(); else connect();
   });
 
+  setInterval(watchdog, 1000);
   connect();
 })();

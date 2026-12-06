@@ -1,13 +1,13 @@
 /* pgqueue admin: a quiet operational panel.
  *
- * Type roles: --fs-figure (headline numbers), --fs-number (secondary figures),
+ * Type steps: --fs-figure (headline numbers), --fs-number (secondary figures),
  * --fs-heading (panel titles), --fs-body (tables, controls), --fs-meta (units,
  * column headers, timestamps). Mono is for ids, task and queue names, code and
- * error text, not for decoration.
+ * error text.
  *
- * Status colours come in pairs: --<status> marks graphics (bars, dots, lease
- * fills) and --<status>-text is the readable text colour on --<status>-tint.
- * Every pair passes WCAG AA (4.5:1) in both themes.
+ * Colour carries status only. --<status> marks graphics (bars, dots, meter fills) and
+ * --<status>-text is the readable text colour on --<status>-tint; every pair passes
+ * WCAG AA in both themes. Links, focus and selection stay in the text colour.
  */
 
 :root {
@@ -18,9 +18,6 @@
   --rule: #edf0f3;
   --text: #1b1f27;
   --text-2: #5b6475;
-  /* Indigo, so links and focus rings never read as the blue of "running". */
-  --accent: #4a2f9e;
-  --accent-text: #ffffff;
 
   --succeeded: #1f9d72;
   --succeeded-text: #146c4e;
@@ -32,15 +29,21 @@
   --running-text: #1d5aa0;
   --queued: #7d8799;
   --queued-text: #4b5464;
+  --succeeded-tint: color-mix(in srgb, var(--succeeded) 14%, var(--surface));
+  --failed-tint: color-mix(in srgb, var(--failed) 14%, var(--surface));
+  --retrying-tint: color-mix(in srgb, var(--retrying) 14%, var(--surface));
+  --running-tint: color-mix(in srgb, var(--running) 14%, var(--surface));
+  --queued-tint: color-mix(in srgb, var(--queued) 14%, var(--surface));
 
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-  --fs-figure: 1.625rem;
+  --fs-figure: 1.75rem;
   --fs-number: 1.25rem;
-  --fs-heading: 1.0625rem;
+  --fs-heading: 1.125rem;
   --fs-body: 0.875rem;
   --fs-meta: 0.78125rem;
 
+  --space-0: 2px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -49,6 +52,9 @@
   --space-6: 32px;
   --radius: 6px;
   --radius-lg: 8px;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
   color-scheme: light;
 }
@@ -62,8 +68,6 @@
     --rule: #1f232b;
     --text: #e3e6ec;
     --text-2: #9aa2b2;
-    --accent: #d4c6ff;
-    --accent-text: #0f1116;
 
     --succeeded: #3cc495;
     --succeeded-text: #6fdcb0;
@@ -80,8 +84,6 @@
   }
 }
 
-/* -- base ------------------------------------------------------------------------------------ */
-
 * { box-sizing: border-box; }
 
 body {
@@ -89,19 +91,21 @@ body {
   background: var(--bg);
   color: var(--text);
   font: var(--fs-body) / 1.45 var(--sans);
-  accent-color: var(--accent);
   scrollbar-color: var(--border) transparent;
 }
 
-::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 2px; }
 
-h1, h2 { margin: 0; font-size: var(--fs-heading); font-weight: 600; text-wrap: balance; }
+h1, h2 { margin: 0; font-size: var(--fs-heading); font-weight: 600; line-height: 1.3; }
 h3 { margin: var(--space-5) 0 var(--space-2); font-size: var(--fs-body); font-weight: 600; }
 code { font-family: var(--mono); font-size: 0.92em; }
-a { color: var(--accent); text-underline-offset: 2px; }
+a {
+  color: var(--text);
+  text-decoration-color: color-mix(in srgb, var(--text) 40%, transparent);
+  text-underline-offset: 2px;
+}
+a:hover { text-decoration-color: currentColor; }
 
-.muted { color: var(--text-2); font-weight: 400; }
 .mono { font-family: var(--mono); font-size: var(--fs-meta); }
 .visually-hidden {
   position: absolute;
@@ -117,13 +121,13 @@ a { color: var(--accent); text-underline-offset: 2px; }
   left: -999px;
   top: var(--space-2);
   z-index: 30;
-  padding: 6px 10px;
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius);
   background: var(--surface);
 }
 .skip:focus { left: var(--space-2); }
 
-/* -- top bar ----------------------------------------------------------------------------------- */
+/* Top bar */
 
 .topbar {
   position: sticky;
@@ -133,18 +137,17 @@ a { color: var(--accent); text-underline-offset: 2px; }
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
-  padding: 10px var(--space-5);
+  padding: var(--space-3) var(--space-5);
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
 
-.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .brand .logo { display: block; border-radius: 4px; }
-.brand .name { margin: 0; font-size: var(--fs-heading); font-weight: 600; }
 .brand .version { color: var(--text-2); font: var(--fs-meta) var(--mono); }
 
 .badge {
-  padding: 1px var(--space-2);
+  padding: var(--space-0) var(--space-2);
   border-radius: 999px;
   background: var(--queued-tint);
   color: var(--queued-text);
@@ -152,16 +155,26 @@ a { color: var(--accent); text-underline-offset: 2px; }
   font-weight: 600;
 }
 
-.status { display: flex; align-items: center; gap: var(--space-4); color: var(--text-2); font-size: var(--fs-meta); }
-.live { display: inline-flex; align-items: center; gap: 6px; }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--queued); flex: none; }
+.status { display: flex; align-items: center; gap: var(--space-4); min-width: 0; color: var(--text-2); font-size: var(--fs-meta); }
+.live { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; }
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--queued);
+  flex: none;
+  transition: background-color 200ms ease;
+}
 .dot.live { background: var(--succeeded); }
 .dot.error { background: var(--failed); }
-#live-text.error { color: var(--failed-text); }
-/* Connection lost: the last figures stay visible but dimmed, so they do not pass for live ones. */
-[data-stale="true"] main { opacity: 0.55; transition: opacity 200ms ease-out; }
+#live-text { transition: color 200ms ease; }
+#live-text.error { color: var(--failed-text); font-weight: 600; }
 
-/* -- layout ------------------------------------------------------------------------------------ */
+/* When updates stop, the last figures stay readable but lose their status colours, so a
+   frozen page cannot pass for a live one. The top bar says how old they are. */
+[data-stale="true"] main { filter: grayscale(1); }
+
+/* Layout */
 
 main {
   display: grid;
@@ -169,13 +182,19 @@ main {
   max-width: 1320px;
   margin: 0 auto;
   padding: var(--space-5) var(--space-5) var(--space-6);
+  transition: filter 200ms ease;
 }
 
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr)); gap: var(--space-4); }
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 520px), 1fr));
+  align-items: start;
+  gap: var(--space-4);
+}
 
 .panel {
   min-width: 0;
-  padding: var(--space-3) var(--space-4) var(--space-4);
+  padding: var(--space-4);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -186,9 +205,9 @@ main {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+  min-height: 28px;
   margin-bottom: var(--space-3);
 }
-.panel-head h2 .muted { margin-left: 6px; font-size: var(--fs-meta); }
 
 .footer {
   display: flex;
@@ -202,55 +221,66 @@ main {
   font-size: var(--fs-meta);
 }
 
-/* -- headline numbers -------------------------------------------------------------------------- */
+/* Headline numbers */
 
 .panel.summary { padding: 0; }
 .kpis {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   margin: 0;
 }
 .kpi {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-1);
   min-width: 0;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-4) var(--space-5);
   border-right: 1px solid var(--rule);
 }
 .kpi:last-child { border-right: 0; }
-.kpi dt { color: var(--text-2); font-size: var(--fs-meta); }
+.kpi dt { color: var(--text-2); font-size: var(--fs-meta); font-weight: 600; white-space: nowrap; }
 .kpi dd { margin: 0; }
 .kpi .value {
   font-size: var(--fs-figure);
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.15;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  transition: color 200ms ease;
 }
-#kpi-pickup, #kpi-run { font-size: var(--fs-number); line-height: 1.56; }
-.kpi .unit { color: var(--text-2); font-size: var(--fs-meta); }
+.kpi .unit { overflow: hidden; color: var(--text-2); font-size: var(--fs-meta); text-overflow: ellipsis; white-space: nowrap; }
+.kpi .value.failed, .kpi .unit.failed { color: var(--failed-text); }
 .kpi .value.retrying { color: var(--retrying-text); }
-.kpi .value.failed { color: var(--failed-text); }
 
-/* -- chart ------------------------------------------------------------------------------------- */
+/* Throughput */
 
 .legend { display: flex; gap: var(--space-4); color: var(--text-2); font-size: var(--fs-meta); }
-.swatch { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; vertical-align: -1px; }
+.swatch { display: inline-block; width: 10px; height: 10px; margin-right: var(--space-2); border-radius: 2px; vertical-align: -1px; }
 .swatch.succeeded { background: var(--succeeded); }
 .swatch.failed { background: var(--failed); }
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-5);
+  margin: 0 0 var(--space-4);
+}
+.stats div { display: grid; align-content: start; gap: var(--space-0); min-width: 0; }
+.stats dt { color: var(--text-2); font-size: var(--fs-meta); font-weight: 600; white-space: nowrap; }
+.stats dd { margin: 0; font-size: var(--fs-number); font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stats dd.unit { color: var(--text-2); font-size: var(--fs-meta); font-weight: 400; white-space: normal; }
 
 .chart { position: relative; height: 180px; }
 .chart svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .chart .gridline { stroke: var(--rule); stroke-width: 1; }
-.chart .axis { fill: var(--text-2); font: 11px var(--sans); font-variant-numeric: tabular-nums; }
+.chart .axis { fill: var(--text-2); font: 12px var(--sans); font-variant-numeric: tabular-nums; }
 .chart .bar-ok { fill: var(--succeeded); }
 .chart .bar-fail { fill: var(--failed); }
 .chart .hit { fill: transparent; }
 .chart .hit:hover { fill: color-mix(in srgb, var(--text) 6%, transparent); }
 .tooltip {
   position: absolute;
-  padding: 6px var(--space-2);
+  padding: var(--space-1) var(--space-2);
   border-radius: var(--radius);
   background: var(--text);
   color: var(--surface);
@@ -261,11 +291,11 @@ main {
   transform: translate(-50%, -110%);
 }
 
-/* -- tables ------------------------------------------------------------------------------------ */
+/* Tables. The wrapper scrolls sideways on narrow screens; the gradients shade whichever
+   edge has columns hidden behind it. */
 
-/* position: relative keeps absolutely positioned labels (.visually-hidden) inside the scroll box. */
-/* The background gradients are a scroll cue: a shade appears on the side with hidden columns. */
 .table-wrap {
+  --scroll-shade: color-mix(in srgb, var(--text) 18%, transparent);
   position: relative;
   overflow-x: auto;
   background:
@@ -273,11 +303,10 @@ main {
     linear-gradient(to left, var(--surface) 40%, transparent) right / 32px 100% no-repeat local,
     radial-gradient(farthest-side at 0 50%, var(--scroll-shade), transparent) left / 12px 100% no-repeat scroll,
     radial-gradient(farthest-side at 100% 50%, var(--scroll-shade), transparent) right / 12px 100% no-repeat scroll;
-  --scroll-shade: color-mix(in srgb, var(--text) 18%, transparent);
 }
 table { width: 100%; border-collapse: collapse; }
 th {
-  padding: 6px var(--space-2);
+  padding: var(--space-2);
   border-bottom: 1px solid var(--border);
   color: var(--text-2);
   font-size: var(--fs-meta);
@@ -285,21 +314,22 @@ th {
   text-align: left;
   white-space: nowrap;
 }
-td { padding: 7px var(--space-2); border-bottom: 1px solid var(--rule); vertical-align: middle; }
+td { padding: var(--space-2); border-bottom: 1px solid var(--rule); vertical-align: middle; }
 tbody tr:last-child td { border-bottom: 0; }
 tbody tr:hover td { background: var(--surface-sunken); }
+tbody { transition: opacity 150ms ease; }
+[aria-busy="true"] tbody { opacity: 0.6; transition-delay: 120ms; }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .zero { color: var(--text-2); }
 td.num.retrying { color: var(--retrying-text); font-weight: 600; }
 td.num.failed { color: var(--failed-text); font-weight: 600; }
-.empty { padding: var(--space-4); color: var(--text-2); text-align: center; }
+.empty { padding: var(--space-5) var(--space-4); color: var(--text-2); text-align: center; }
 tbody tr:hover td.empty { background: none; }
 
 .queue { font: var(--fs-meta) var(--mono); white-space: nowrap; }
-.spark-col { width: 28%; }
-.spark { display: block; width: 100%; min-width: 120px; height: 28px; }
+.spark-col { width: 22%; }
+.spark { display: block; width: 100%; min-width: 120px; height: 24px; }
 .spark .base { stroke: var(--rule); stroke-width: 1; vector-effect: non-scaling-stroke; }
-/* Waiting jobs are queued or retrying, so the sparkline uses the neutral "queued" colour. */
 .spark .area { fill: color-mix(in srgb, var(--queued) 18%, transparent); }
 .spark .line { fill: none; stroke: var(--queued); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 
@@ -318,7 +348,9 @@ tr.lost .worker-id::after { content: " (lost)"; color: var(--failed-text); font-
   white-space: nowrap;
 }
 
-/* Slots in use and lease left: a bar plus the number it stands for. */
+/* Slots in use and lease left: a bar plus the number it stands for. The fill starts at its
+   previous level and moves to the new one, so a bar never jumps on a re-render. A lease
+   drains linearly over the second between snapshots. */
 .meter { display: flex; align-items: center; gap: var(--space-2); min-width: 120px; }
 .meter .track { flex: 1; height: 6px; overflow: hidden; border-radius: 3px; background: var(--rule); }
 .meter .fill {
@@ -326,27 +358,17 @@ tr.lost .worker-id::after { content: " (lost)"; color: var(--failed-text); font-
   background: var(--running);
   transform: scaleX(var(--level, 0));
   transform-origin: left;
-  transition: transform 200ms ease-out;
+  transition: transform 300ms var(--ease-out);
 }
-.meter .fill.lease { background: var(--text-2); }
+.meter .fill.lease { background: var(--text-2); transition: transform 1000ms linear, background-color 200ms ease; }
 .meter .fill.lease.low { background: var(--retrying); }
 .meter .label { min-width: 4.5em; color: var(--text-2); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .lease-col { min-width: 160px; }
 
-/* -- status pills: tinted background, readable text -------------------------------------------- */
-
-:root {
-  --succeeded-tint: color-mix(in srgb, var(--succeeded) 14%, var(--surface));
-  --failed-tint: color-mix(in srgb, var(--failed) 14%, var(--surface));
-  --retrying-tint: color-mix(in srgb, var(--retrying) 14%, var(--surface));
-  --running-tint: color-mix(in srgb, var(--running) 14%, var(--surface));
-  --queued-tint: color-mix(in srgb, var(--queued) 14%, var(--surface));
-}
-
 .pill {
   display: inline-block;
   min-width: 6.5em;
-  padding: 1px var(--space-2);
+  padding: var(--space-0) var(--space-2);
   border-radius: 999px;
   font-size: var(--fs-meta);
   font-weight: 600;
@@ -358,34 +380,35 @@ tr.lost .worker-id::after { content: " (lost)"; color: var(--failed-text); font-
 .pill.retrying { background: var(--retrying-tint); color: var(--retrying-text); }
 .pill.failed, .pill.dead { background: var(--failed-tint); color: var(--failed-text); }
 
-/* -- live feed --------------------------------------------------------------------------------- */
+/* Live feed */
 
-.feed { max-height: 440px; margin: 0; padding: 0; overflow: hidden; list-style: none; }
+.feed { margin: 0; padding: 0; list-style: none; }
 .feed li {
   display: grid;
   grid-template-columns: 6.5em minmax(0, 1fr) auto;
   align-items: baseline;
-  gap: var(--space-2) var(--space-3);
-  padding: 6px 0;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) 0;
   border-bottom: 1px solid var(--rule);
 }
-.feed li:last-child { border-bottom: 0; }
-.feed li.empty { display: block; }
+.feed li:first-child { padding-top: 0; }
+.feed li:last-child { border-bottom: 0; padding-bottom: 0; }
+.feed li.empty { display: block; padding: var(--space-5) var(--space-4); }
 .feed .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .feed .task { font: var(--fs-meta) var(--mono); }
 .feed .detail { color: var(--text-2); font-size: var(--fs-meta); }
 .feed .err { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--failed-text); font: var(--fs-meta) var(--mono); }
 .feed .err.earlier { color: var(--text-2); }
 .feed .when { color: var(--text-2); font-size: var(--fs-meta); text-align: right; white-space: nowrap; }
-@media (prefers-reduced-motion: no-preference) {
-  .feed li.fresh { animation: arrive 200ms ease-out; }
-}
-@keyframes arrive { from { opacity: 0.2; } to { opacity: 1; } }
 
-/* -- controls ---------------------------------------------------------------------------------- */
+/* New rows (a few at a time: when the feed turns over completely it just updates). */
+.fresh { animation: arrive 240ms var(--ease-out); }
+@keyframes arrive { from { opacity: 0; transform: translateY(-4px); } }
+
+/* Controls */
 
 button {
-  padding: 4px 10px;
+  padding: var(--space-1) var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
@@ -393,32 +416,52 @@ button {
   font: inherit;
   font-size: var(--fs-meta);
   cursor: pointer;
-  transition: border-color 120ms ease-out, color 120ms ease-out;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 160ms var(--ease-out);
 }
-button:hover { border-color: var(--accent); color: var(--accent); }
+button:active:not(:disabled) { transform: scale(0.97); }
 button:disabled { opacity: 0.55; cursor: default; }
-button:disabled:hover { border-color: var(--border); color: var(--text); }
+@media (hover: hover) and (pointer: fine) {
+  button:hover:not(:disabled) { border-color: var(--text-2); background: var(--surface-sunken); }
+}
+
 .link {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--text);
   font: var(--fs-meta) var(--mono);
   font-variant-numeric: tabular-nums;
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  text-decoration-color: color-mix(in srgb, var(--text) 40%, transparent);
   text-underline-offset: 2px;
 }
-.link:hover { text-decoration-color: currentColor; }
+.link:active:not(:disabled) { transform: none; }
+@media (hover: hover) and (pointer: fine) {
+  .link:hover:not(:disabled) { background: none; text-decoration-color: currentColor; }
+}
 
-.tabs { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-sunken); }
-.tabs button { border: 0; background: transparent; color: var(--text-2); padding: 3px var(--space-3); }
-.tabs button:hover { color: var(--text); }
-/* The selected tab is marked by an accent underline; the background step alone is too faint. */
-.tabs button[aria-selected="true"] { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
-.tabs .count { margin-left: 6px; color: var(--text-2); font-weight: 400; font-variant-numeric: tabular-nums; }
+.tabs {
+  display: flex;
+  gap: var(--space-0);
+  padding: var(--space-0);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-sunken);
+}
+.tabs button { border: 0; background: transparent; color: var(--text-2); }
+.tabs button[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgb(0 0 0 / 0.06);
+}
+@media (hover: hover) and (pointer: fine) {
+  .tabs button:hover:not(:disabled) { background: transparent; color: var(--text); }
+  .tabs button[aria-selected="true"]:hover { background: var(--surface); }
+}
+.tabs .count { margin-left: var(--space-2); color: var(--text-2); font-weight: 400; font-variant-numeric: tabular-nums; }
 
-.bulk { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-2); }
+.bulk { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
 .bulk:empty { display: none; }
 
 .actions-col { width: 1%; }
@@ -426,7 +469,8 @@ button:disabled:hover { border-color: var(--border); color: var(--text); }
 [data-read-only="true"] .bulk,
 [data-read-only="true"] td.act { display: none; }
 
-/* -- job drawer (a modal <dialog>: the page behind it is inert) -------------------------------- */
+/* Job drawer: a modal <dialog> that slides in from the right over a fading backdrop.
+   Closing is quicker than opening. */
 
 .drawer {
   position: fixed;
@@ -443,17 +487,41 @@ button:disabled:hover { border-color: var(--border); color: var(--text); }
   background: var(--surface);
   color: var(--text);
   box-shadow: -8px 0 24px rgb(0 0 0 / 0.16);
+  transform: translateX(100%);
+  transition:
+    transform 200ms var(--ease-out),
+    overlay 200ms allow-discrete,
+    display 200ms allow-discrete;
 }
-.drawer::backdrop { background: rgb(15 17 22 / 0.35); }
+.drawer[open] {
+  transform: none;
+  transition-duration: 280ms;
+  transition-timing-function: var(--ease-drawer);
+}
+@starting-style {
+  .drawer[open] { transform: translateX(100%); }
+}
+.drawer::backdrop {
+  background: rgb(15 17 22 / 0);
+  transition:
+    background-color 200ms ease,
+    overlay 200ms allow-discrete,
+    display 200ms allow-discrete;
+}
+.drawer[open]::backdrop { background: rgb(15 17 22 / 0.35); }
+@starting-style {
+  .drawer[open]::backdrop { background: rgb(15 17 22 / 0); }
+}
+
 .drawer-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .drawer-head h2 { display: flex; align-items: center; gap: var(--space-2); }
-.meta { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-4); margin: var(--space-3) 0 0; }
+.meta { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-4); margin: var(--space-4) 0 0; }
 .meta dt { color: var(--text-2); }
 .meta dd { margin: 0; font: var(--fs-meta) var(--mono); word-break: break-all; }
 pre {
   max-height: 340px;
   margin: 0;
-  padding: 10px var(--space-3);
+  padding: var(--space-3);
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -469,14 +537,21 @@ pre.error { color: var(--failed-text); }
   left: 50%;
   bottom: var(--space-5);
   z-index: 20;
-  padding: var(--space-2) 14px;
+  padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-lg);
   background: var(--text);
   color: var(--surface);
   transform: translateX(-50%);
 }
 
-/* -- small screens ----------------------------------------------------------------------------- */
+/* Small screens */
+
+@media (max-width: 900px) {
+  .kpis, .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi { border-bottom: 1px solid var(--rule); }
+  .kpi:nth-child(2n) { border-right: 0; }
+  .kpi:nth-last-child(-n + 2) { border-bottom: 0; }
+}
 
 @media (max-width: 640px) {
   main { padding: var(--space-3) var(--space-3) var(--space-5); gap: var(--space-3); }
@@ -484,20 +559,31 @@ pre.error { color: var(--failed-text); }
   .status { gap: var(--space-3); }
   .footer { padding: 0 var(--space-3) var(--space-5); }
   .panel { padding: var(--space-3); }
-  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .kpi { border-right: 0; border-bottom: 1px solid var(--rule); padding: 10px var(--space-3); }
-  .kpi:nth-child(odd) { border-right: 1px solid var(--rule); }
-  .kpi:last-child { border-bottom: 0; }
-  .kpi:last-child:nth-child(odd) { grid-column: span 2; border-right: 0; }
+  .kpi { padding: var(--space-3); }
   .kpi .value { font-size: var(--fs-number); }
-  #kpi-pickup, #kpi-run { font-size: var(--fs-body); line-height: 1.8; }
+  .stats dd { font-size: var(--fs-body); }
   .chart { height: 150px; }
   .feed li { grid-template-columns: 6.5em minmax(0, 1fr); }
   .feed .when { grid-column: 2; text-align: left; }
   .spark-col { display: none; }
   .drawer { padding: var(--space-3) var(--space-3) var(--space-5); }
+  /* Keep the requeue button reachable while the problems table scrolls sideways. */
+  th.actions-col, td.act { position: sticky; right: 0; background: var(--surface); box-shadow: -1px 0 0 var(--rule); }
 }
 
+/* Reduced motion: nothing moves. Fades and colour changes stay, because they carry state. */
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; animation: none !important; }
+  .drawer, .drawer[open] {
+    transform: none;
+    transition: opacity 150ms ease, overlay 150ms allow-discrete, display 150ms allow-discrete;
+  }
+  .drawer { opacity: 0; }
+  .drawer[open] { opacity: 1; }
+  @starting-style {
+    .drawer[open] { transform: none; opacity: 0; }
+  }
+  .meter .fill, .meter .fill.lease { transition: none; }
+  button { transition: background-color 150ms ease, border-color 150ms ease; }
+  button:active:not(:disabled) { transform: none; }
+  @keyframes arrive { from { opacity: 0; } }
 }

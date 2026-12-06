@@ -16,10 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Task.enqueue_many(..., connection=conn)` joins the caller's transaction, like `enqueue`.
 - `Task.enqueue` has overloads per payload model: mypy rejects a missing payload, a payload for
   a task without one, and an instance of the wrong model.
-- Dashboard rebuilt: live updates over server-sent events (polling fallback), throughput
-  per second, pickup and run latency percentiles, queue backlog history, workers with
-  heartbeats and leases, running jobs with lease countdowns and a live job feed. Mobile
-  friendly. Favicon set and `theme-color` tags; the admin answers `/favicon.ico`.
+- Dashboard rebuilt: live updates over server-sent events (polling fallback), four headline
+  numbers (waiting, oldest wait, dead or failed, workers alive), throughput per second with
+  pickup and run latency percentiles, each queue's backlog over the last two minutes (computed
+  by the server, so it is complete on page load), workers with heartbeats, running jobs with
+  lease countdowns and a live job feed. When updates stop, the page says so and why, and the
+  last figures lose their colours. Works on phones and respects `prefers-reduced-motion`.
+  Favicon set and `theme-color` tags; the admin answers `/favicon.ico`.
 - Admin `read_only` mode (`create_app(read_only=True)` or `PGQUEUE_ADMIN_READ_ONLY=1`):
   endpoints that change state are not mounted and the dashboard hides the buttons.
 - `GET /api/live` and `GET /api/stream`: one shared snapshot per second, independent of
