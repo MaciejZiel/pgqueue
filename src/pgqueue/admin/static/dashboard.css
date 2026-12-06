@@ -275,7 +275,17 @@ main {
 /* -- tables ------------------------------------------------------------------------------------ */
 
 /* position: relative keeps absolutely positioned labels (.visually-hidden) inside the scroll box. */
-.table-wrap { position: relative; overflow-x: auto; }
+/* The background gradients are a scroll cue: a shade appears on the side with hidden columns. */
+.table-wrap {
+  position: relative;
+  overflow-x: auto;
+  background:
+    linear-gradient(to right, var(--surface) 40%, transparent) left / 32px 100% no-repeat local,
+    linear-gradient(to left, var(--surface) 40%, transparent) right / 32px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, var(--scroll-shade), transparent) left / 12px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, var(--scroll-shade), transparent) right / 12px 100% no-repeat scroll;
+  --scroll-shade: color-mix(in srgb, var(--text) 18%, transparent);
+}
 table { width: 100%; border-collapse: collapse; }
 th {
   padding: 6px var(--space-2);
@@ -296,7 +306,7 @@ td.num.failed { color: var(--failed-text); font-weight: 600; }
 .empty { padding: var(--space-4); color: var(--text-2); text-align: center; }
 tbody tr:hover td.empty { background: none; }
 
-.queue-name { font: 600 var(--fs-meta) var(--mono); }
+.queue { font: var(--fs-meta) var(--mono); white-space: nowrap; }
 .spark-col { width: 28%; }
 .spark { display: block; width: 100%; min-width: 120px; height: 28px; }
 .spark .base { stroke: var(--rule); stroke-width: 1; vector-effect: non-scaling-stroke; }
@@ -317,15 +327,6 @@ tr.lost .worker-id::after { content: " (lost)"; color: var(--failed-text); font-
   font: var(--fs-meta) var(--mono);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.chip {
-  display: inline-block;
-  padding: 0 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  color: var(--text-2);
-  font: var(--fs-meta) var(--mono);
 }
 
 /* Slots in use and lease left: a bar plus the number it stands for. */
@@ -408,8 +409,18 @@ button {
 button:hover { border-color: var(--accent); color: var(--accent); }
 button:disabled { opacity: 0.55; cursor: default; }
 button:disabled:hover { border-color: var(--border); color: var(--text); }
-.link { padding: 0; border: 0; background: none; color: var(--accent); font: var(--fs-meta) var(--mono); font-variant-numeric: tabular-nums; }
-.link:hover { text-decoration: underline; }
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: var(--fs-meta) var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  text-underline-offset: 2px;
+}
+.link:hover { text-decoration-color: currentColor; }
 
 .tabs { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface-sunken); }
 .tabs button { border: 0; background: transparent; color: var(--text-2); padding: 3px var(--space-3); }
@@ -518,7 +529,8 @@ pre.error { color: var(--failed-text); }
   #kpi-pickup, #kpi-run { font-size: var(--fs-body); line-height: 1.8; }
   .chart { height: 150px; }
   .feed li { grid-template-columns: 6.5em minmax(0, 1fr); }
-  .feed .when { display: none; }
+  .feed .when { grid-column: 2; text-align: left; }
+  .spark-col { display: none; }
   .drawer { padding: var(--space-3) var(--space-3) var(--space-5); }
 }
 

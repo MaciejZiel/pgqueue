@@ -79,7 +79,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard: calmer palette with readable status labels in light and dark mode, no gradients or
   blur, keyboard support for the problem tabs, and the job details open in a modal dialog that
   keeps focus. The "How it works" section is shown only by the demo
-  (`create_app(..., explainer=True)`).
+  (`create_app(..., explainer=True)`). When the connection drops, the figures are dimmed and
+  the status line says when they were last updated; if the first connection fails, the tables
+  say why instead of "Loading…". Problems sit right under the queues, and narrow screens hide
+  the sparklines and show a shade where a table scrolls.
 - The Termux self-hosting notes moved from the README to `docs/self-hosting-termux.md`.
 
 ## [0.1.0] - 2026-10-13

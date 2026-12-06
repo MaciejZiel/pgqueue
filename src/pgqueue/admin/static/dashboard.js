@@ -240,13 +240,13 @@
       if (history.length > HISTORY) history.shift();
       state.depth.set(q.queue, history);
       return el("tr", {},
-        el("td", {}, el("span", { class: "queue-name" }, q.queue)),
+        el("td", { class: "queue" }, q.queue),
         num(waiting),
         num(q.counts.running),
         num(q.counts.retrying, "retrying"),
         num(q.counts.dead + q.counts.failed, "failed"),
         el("td", { class: "num" }, seconds(q.lag_seconds)),
-        el("td", {}, sparkline(history)));
+        el("td", { class: "spark-col" }, sparkline(history)));
     });
     replaceRows($("queues"), rows, 7, ["No jobs yet. Jobs show up here once something calls ", el("code", {}, "enqueue()"), "."]);
   }
@@ -279,7 +279,7 @@
       return el("tr", {},
         el("td", { class: "num" }, jobLink(job.id)),
         el("td", { class: "mono" }, job.task),
-        el("td", {}, el("span", { class: "chip" }, job.queue)),
+        el("td", { class: "queue" }, job.queue),
         el("td", { class: "mono" }, shortId(job.locked_by)),
         el("td", { class: "num" }, `${job.attempts} of ${job.max_attempts}`),
         // The snapshot's clock is read before the query, so a job claimed meanwhile looks a few ms in the future.
@@ -306,7 +306,7 @@
         el("span", { class: `pill ${item.status}` }, item.status),
         el("span", { class: "what" },
           el("span", { class: "task" }, `#${item.id} ${item.task}`), " ",
-          el("span", { class: "detail" }, `${item.queue} · ${detail}`),
+          el("span", { class: "detail" }, el("span", { class: "queue" }, item.queue), ` · ${detail}`),
           item.error ? el("span", { class: `err ${earlier ? "earlier" : ""}`, title: item.error }, earlier ? `earlier attempt: ${item.error}` : item.error) : null),
         el("span", { class: "when" }, ago(item.at, now)));
     });
@@ -322,7 +322,7 @@
         el("td", { class: "mono" }, p.name),
         el("td", { class: "mono" }, p.cron),
         el("td", { class: "mono" }, p.task),
-        el("td", {}, el("span", { class: "chip" }, p.queue)),
+        el("td", { class: "queue" }, p.queue),
         el("td", { class: "num" }, until(p.next_run_at, now)),
         el("td", { class: "num" }, p.last_run_at ? ago(p.last_run_at, now) : "never"),
       ));
@@ -351,7 +351,7 @@
       el("tr", {},
         el("td", { class: "num" }, jobLink(job.id)),
         el("td", { class: "mono" }, job.task),
-        el("td", {}, el("span", { class: "chip" }, job.queue)),
+        el("td", { class: "queue" }, job.queue),
         el("td", { class: "num" }, `${job.attempts} of ${job.max_attempts}`),
         el("td", {}, el("div", { class: "error-line", title: lastLine(job.last_error) }, lastLine(job.last_error))),
         el("td", { class: "num" }, job.status === "retrying" ? until(job.run_at, now) : ago(job.finished_at || job.run_at, now)),
