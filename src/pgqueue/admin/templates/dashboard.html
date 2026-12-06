@@ -18,15 +18,15 @@
   <header class="topbar">
     <div class="brand">
       <img class="logo" src="static/favicon.svg" width="18" height="18" alt="">
-      <span class="name">pgqueue</span>
+      <h1 class="name">pgqueue</h1>
       <span class="version">v{{ version }}</span>
       {% if read_only %}<span class="badge" title="No endpoint that changes state is exposed">read-only</span>{% endif %}
     </div>
-    <nav class="status" aria-label="Dashboard controls">
+    <div class="status">
       {% if explainer %}<a class="nav-link" href="#how">How it works</a>{% endif %}
       <span class="live"><span id="live-dot" class="dot" aria-hidden="true"></span><span id="live-text" role="status">connecting…</span></span>
       <button id="pause" type="button" aria-pressed="false">Pause</button>
-    </nav>
+    </div>
   </header>
 
   {% if banner %}<p class="banner">{{ banner }}</p>{% endif %}
@@ -39,15 +39,15 @@
           <dd class="value" id="kpi-rate">–</dd>
           <dd class="unit">jobs per second</dd>
         </div>
-        <div class="kpi" title="From the moment a job is due until a worker claims it">
+        <div class="kpi">
           <dt>Pickup latency</dt>
           <dd class="value" id="kpi-pickup">–</dd>
-          <dd class="unit">p50 / p95</dd>
+          <dd class="unit">p50 / p95 · due to claimed</dd>
         </div>
-        <div class="kpi" title="How long successful jobs ran, from claim to completion">
+        <div class="kpi">
           <dt>Run time</dt>
           <dd class="value" id="kpi-run">–</dd>
-          <dd class="unit">p50 / p95</dd>
+          <dd class="unit">p50 / p95 · handler</dd>
         </div>
         <div class="kpi">
           <dt>Waiting</dt>
@@ -84,14 +84,14 @@
     </section>
 
     <section class="panel" aria-labelledby="h-queues">
-      <div class="panel-head"><h2 id="h-queues">Queues</h2></div>
+      <div class="panel-head"><h2 id="h-queues">Queues <span class="muted">lag is the age of the oldest job that is due but not claimed</span></h2></div>
       <div class="table-wrap">
         <table class="queues">
           <thead>
             <tr>
               <th>Queue</th><th class="num">Waiting</th><th class="num">Running</th>
               <th class="num">Retrying</th><th class="num">Dead or failed</th>
-              <th class="num" title="Age of the oldest job that is due but not claimed yet">Lag</th>
+              <th class="num">Lag</th>
               <th class="spark-col">Waiting, last two minutes</th>
             </tr>
           </thead>
@@ -99,6 +99,31 @@
             <tr><td colspan="7" class="empty">Loading…</td></tr>
           </tbody>
         </table>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="h-problems">
+      <div class="panel-head">
+        <h2 id="h-problems">Problems</h2>
+        <div class="tabs" role="tablist" aria-label="Problem type">
+          <button type="button" role="tab" id="tab-retrying" data-status="retrying" aria-selected="true" aria-controls="problems-panel">Retrying</button>
+          <button type="button" role="tab" id="tab-dead" data-status="dead" aria-selected="false" aria-controls="problems-panel" tabindex="-1">Dead</button>
+          <button type="button" role="tab" id="tab-failed" data-status="failed" aria-selected="false" aria-controls="problems-panel" tabindex="-1">Failed</button>
+        </div>
+      </div>
+      <div id="problems-panel" role="tabpanel" aria-labelledby="tab-retrying">
+        <div class="bulk" id="bulk"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th class="num">Job</th><th>Task</th><th>Queue</th><th class="num">Attempts</th>
+                <th>Last error</th><th class="num">When</th><th class="actions-col"><span class="visually-hidden">Action</span></th>
+              </tr>
+            </thead>
+            <tbody id="problems"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
@@ -137,31 +162,6 @@
       </div>
     </section>
 
-    <section class="panel" aria-labelledby="h-problems">
-      <div class="panel-head">
-        <h2 id="h-problems">Problems</h2>
-        <div class="tabs" role="tablist" aria-label="Problem type">
-          <button type="button" role="tab" id="tab-retrying" data-status="retrying" aria-selected="true" aria-controls="problems-panel">Retrying</button>
-          <button type="button" role="tab" id="tab-dead" data-status="dead" aria-selected="false" aria-controls="problems-panel" tabindex="-1">Dead</button>
-          <button type="button" role="tab" id="tab-failed" data-status="failed" aria-selected="false" aria-controls="problems-panel" tabindex="-1">Failed</button>
-        </div>
-      </div>
-      <div id="problems-panel" role="tabpanel" aria-labelledby="tab-retrying">
-        <div class="bulk" id="bulk"></div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th class="num">Job</th><th>Task</th><th>Queue</th><th class="num">Attempts</th>
-                <th>Last error</th><th class="num">When</th><th class="actions-col"><span class="visually-hidden">Action</span></th>
-              </tr>
-            </thead>
-            <tbody id="problems"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
     <section class="panel" aria-labelledby="h-periodic">
       <div class="panel-head"><h2 id="h-periodic">Periodic schedules</h2></div>
       <div class="table-wrap">
@@ -192,6 +192,9 @@
           <defs>
             <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
               <path d="M0 0 L10 5 L0 10 z" class="arrowhead"/>
+            </marker>
+            <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" class="arrowhead muted"/>
             </marker>
           </defs>
           <g class="node">
@@ -226,9 +229,9 @@
           <text x="204" y="44" class="t3">1 · INSERT</text>
           <path d="M618 38 L492 68" class="edge" marker-end="url(#arrow)"/>
           <text x="566" y="26" class="t3" text-anchor="middle">3 · SKIP LOCKED</text>
-          <path d="M490 150 L618 126" class="edge dashed" marker-end="url(#arrow)"/>
-          <path d="M490 154 L618 200" class="edge dashed" marker-end="url(#arrow)"/>
-          <text x="572" y="167" class="t3" text-anchor="middle">2 · NOTIFY</text>
+          <path d="M490 150 L618 126" class="edge dashed" marker-end="url(#arrow-muted)"/>
+          <path d="M490 154 L618 200" class="edge dashed" marker-end="url(#arrow-muted)"/>
+          <text x="572" y="167" class="t3 muted" text-anchor="middle">2 · NOTIFY</text>
           <path d="M618 244 L492 222" class="edge" marker-end="url(#arrow)"/>
           <text x="556" y="262" class="t3" text-anchor="middle">4 · heartbeat</text>
         </svg>

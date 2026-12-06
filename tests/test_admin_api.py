@@ -164,6 +164,14 @@ async def test_dashboard_page_and_assets_are_served(client: Client) -> None:
     assert "No jobs yet" not in page.text
     assert "Loading…" in page.text
 
+    # One h1, controls that are not a navigation landmark, problems right under the queues,
+    # and the latency definitions visible rather than hidden in tooltips.
+    assert page.text.count("<h1") == 1
+    assert "<nav" not in page.text
+    assert page.text.index('id="h-queues"') < page.text.index('id="h-problems"')
+    assert page.text.index('id="h-problems"') < page.text.index('id="h-workers"')
+    assert "due to claimed" in page.text
+
     script = await client.get("/static/dashboard.js")
     assert script.status == 200
     assert "X-PgQueue-Action" in script.text  # the dashboard sends the CSRF header
