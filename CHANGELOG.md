@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`deploy/termux/nginx-headers.conf`).
 - The dashboard no longer writes `style` attributes (bar widths are set through the DOM), so a
   policy without `'unsafe-inline'` works.
+- The read-only dashboard shows only the last line of job errors with absolute paths removed, and
+  workers under a stable short label instead of host name and pid (API, live snapshot, metrics).
+  `WorkerOut.hostname` and `pid` are `None` there.
+- `read_only_dsn` / `PGQUEUE_READONLY_DSN`: the public dashboard can use a SELECT-only database role.
+  `deploy/termux/setup-db.sh` creates it, limits connections and revokes `CONNECT` from `PUBLIC`.
 
 ### Added
 
@@ -38,24 +43,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   self-hosting scripts in `deploy/termux/`.
 - CI runs the test suite on PostgreSQL 16, 17 and 18.
 
-### Security
-
-- The read-only dashboard shows only the last line of job errors with absolute paths removed, and
-  workers under a stable short label instead of host name and pid (API, live snapshot, metrics).
-  `WorkerOut.hostname` and `pid` are `None` there.
-- `read_only_dsn` / `PGQUEUE_READONLY_DSN`: the public dashboard can use a SELECT-only database role.
-  `deploy/termux/setup-db.sh` creates it, limits connections and revokes `CONNECT` from `PUBLIC`.
-
 ### Fixed
 
 - Job ids outside the bigint range (`/api/jobs/{id}`, `before_id`) now answer 422 instead of 500.
 - The Termux boot script rotates its log (`logcap.sh`) instead of appending forever.
-
 - Workers no longer log "lost the lease" for a job that finished while its heartbeat was
   in flight.
 - The live dashboard no longer counts every finished job each second, and one stalled
   viewer can no longer hold up the stream for the others.
 - Demo retention never deletes a finished job that is being requeued.
+- A pydantic `ValidationError` raised inside a handler (for example while parsing an API
+  response) is retried like any other error. Only a stored payload that no longer matches its
+  model fails at once, as `PayloadError`.
+- A sync handler that is still running when the shutdown timeout or its task timeout passes keeps
+  its job. Before, the job was released or retried while the thread kept going, so a second
+  worker could run it at the same time. Shutdown now waits for such threads; a forced stop leaves
+  the job to its lease.
+- The heartbeat has its own database connection and extends leases before updating the worker
+  registry, so handlers holding every pooled connection can no longer make leases expire.
+- The worker sizes its connection pool for its concurrency (`concurrency + 3`) and warns when an
+  explicit `pool_max_size` is smaller.
+
+### Changed
+
+- The library's dependencies are ranges (`asyncpg>=0.30`, `pydantic>=2.10,<3`, …) instead of
+  narrow pins; `uv.lock` keeps the exact versions, and CI also runs the suite with the lowest
+  allowed versions. The `admin` extra needs FastAPI 0.135 or newer.
+- `/api/stream` uses FastAPI's `EventSourceResponse` instead of a hand-written event stream.
+- Dashboard: calmer palette with readable status labels in light and dark mode, no gradients or
+  blur, keyboard support for the problem tabs, and the job details open in a modal dialog that
+  keeps focus. The "How it works" section is shown only by the demo
+  (`create_app(..., explainer=True)`).
+- The Termux self-hosting notes moved from the README to `docs/self-hosting-termux.md`.
 
 ## [0.1.0] - 2026-10-13
 
