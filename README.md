@@ -209,8 +209,7 @@ The workload ([`demo/`](demo), separate from the library) is deliberately lively
 
 The public dashboard exposes **no endpoint that changes state**: in read-only mode
 (`create_app(dsn, read_only=True)` or `PGQUEUE_ADMIN_READ_ONLY=1`) the requeue routes are not
-mounted at all, and the buttons are not rendered. Settings are environment variables, listed in
-[`deploy/termux/env.example`](deploy/termux/env.example).
+mounted at all, and the buttons are not rendered.
 
 A read-only dashboard also shows less about the machine it runs on. Job errors are cut to their
 last line (exception type and message) with absolute paths replaced by `<path>`, and workers appear
@@ -242,9 +241,6 @@ above 1500 waiting jobs), and `pgqueue_periodic` holds two rows. Tune with
 $ export PGQUEUE_DSN=postgresql://user:pass@127.0.0.1/pgqueue_demo
 $ python -m demo            # migrates, then serves http://127.0.0.1:8080
 ```
-
-[`docs/self-hosting-termux.md`](docs/self-hosting-termux.md) describes how I ran the demo on an
-Android phone (Termux, PostgreSQL 18 and nginx behind a tunnel).
 
 ## Architecture
 
@@ -552,8 +548,7 @@ lowest version `pyproject.toml` allows (`uv sync --resolution lowest-direct`), a
 demo image. `uv.lock` pins the exact versions everything else uses.
 
 Project layout: `src/pgqueue` (library, CLI, admin), `tests`, `examples` (the compose demo),
-`demo` (the demo: workload, workers, read-only server), `deploy/termux`
-(self-hosting scripts), `bench` (benchmarks).
+`demo` (the demo: workload, workers, read-only server), `bench` (benchmarks).
 
 ## Changelog
 
