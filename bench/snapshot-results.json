@@ -1,0 +1,18 @@
+{
+  "rows": 1000000,
+  "repeat": 20,
+  "full_ms": {
+    "median": 111.1,
+    "min": 101.5,
+    "max": 167.3
+  },
+  "cached_ms": {
+    "median": 19.0,
+    "min": 14.6,
+    "max": 23.2
+  },
+  "postgres": "17.12",
+  "python": "3.12.16",
+  "machine": "x86_64",
+  "date": "2026-12-06"
+}
