@@ -112,7 +112,7 @@ retries and crash recovery, with tests for each failure mode.
 | **Idempotency keys** | `enqueue(…, idempotency_key="welcome:42")` is deduplicated by a unique constraint. |
 | **Transactional enqueue** | Pass your asyncpg connection: the job commits or rolls back with your writes. |
 | **LISTEN/NOTIFY** | Idle workers wake within milliseconds; polling remains the fallback, so a lost notification costs latency, never a job. |
-| **Graceful shutdown** | SIGTERM stops claiming and drains in-flight jobs; jobs still running after the timeout are released without being charged an attempt. A second signal stops immediately. |
+| **Graceful shutdown** | SIGTERM stops claiming and drains in-flight jobs; async jobs still running after the timeout are released without being charged an attempt; sync handlers are waited for, because a thread cannot be interrupted. A second signal stops immediately. |
 | **Operations** | Admin API + dashboard, Prometheus metrics (database-level on the admin, handler durations on workers), worker registry, `pgqueue prune` retention. |
 | **Migrations** | Alembic migrations ship in the package (own version table, safe next to your schema); `pgqueue migrate`. |
 
@@ -428,9 +428,10 @@ What happens when…
 |---|---|
 | handler raises | `retrying` with backoff, or `dead` after `max_attempts`; traceback kept in `last_error` |
 | handler raises `PermanentError` or the payload no longer validates | `failed` immediately |
-| handler exceeds `timeout` | counted as a failed attempt (`TimeoutError`) |
+| handler exceeds `timeout` | counted as a failed attempt (`TimeoutError`). For a sync handler the failure is recorded once its thread returns, so the retry never runs next to it |
 | task not registered in this worker (rolling deploy) | retried, so a newer worker can take it |
-| SIGTERM | stop claiming, finish in-flight jobs (up to `--shutdown-timeout`), then release the rest as `queued` without charging the attempt |
+| SIGTERM | stop claiming, finish in-flight jobs (up to `--shutdown-timeout`), then release unfinished async jobs as `queued` without charging the attempt. Sync handlers keep their lease until their thread returns |
+| second SIGTERM | stop now; a sync handler still running is left to its lease, so the reaper retries it and the attempt counts |
 | SIGKILL / OOM / power loss | leases expire, the reaper re-queues the jobs (attempt charged) |
 | worker loses its DB connection | same as a crash for its in-flight jobs; the worker keeps retrying the claim and recovers |
 | LISTEN connection drops | polling continues; the listener reconnects with backoff and triggers a claim |
@@ -573,7 +574,9 @@ typed payloads and the failure semantics above are explicit and covered by tests
 - **At-least-once, not exactly-once.** Handlers must be idempotent. A handler that blocks the
   event loop (sync code inside `async def`) for longer than its lease will be considered dead
   and run again elsewhere.
-- **Timeouts cannot kill sync handlers.** A timed-out thread is abandoned, not interrupted.
+- **Timeouts cannot kill sync handlers.** A timed-out thread keeps its slot and its job until it
+  returns; only then is the `TimeoutError` recorded. A hung sync handler therefore holds a slot
+  (and delays shutdown) until it returns or the process is killed.
 - **Cron is UTC-only** and supports the standard five fields (no seconds, no `L`/`W`/`#`).
 - **Finished jobs stay in the table** until `pgqueue prune` removes them; with high volume,
   run it regularly and keep autovacuum healthy. Idempotency keys are only unique among rows

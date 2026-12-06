@@ -93,12 +93,16 @@ class Worker:
         self.processed = 0
         self.failed = 0
         self._running: dict[asyncio.Task[None], Job] = {}
+        # Sync handlers whose thread has not returned yet, by job id. A thread
+        # cannot be cancelled, so these jobs are never handed back early.
+        self._threads: dict[int, asyncio.Future[Any]] = {}
         self._wakeup = asyncio.Event()
         self._stopping = asyncio.Event()
         self._executor: ThreadPoolExecutor | None = None
         self._background: list[asyncio.Task[None]] = []
         # Called as hook(job, outcome, seconds) after every attempt; outcome is
-        # succeeded, retrying, failed, dead or released. Used for metrics.
+        # succeeded, retrying, failed, dead, released or abandoned (a forced
+        # stop left a sync handler running). Used for metrics.
         self.on_job_done: list[Callable[[Job, str, float], None]] = []
 
     # -- control ------------------------------------------------------------------------------
@@ -219,16 +223,33 @@ class Worker:
         self._wakeup.set()  # a slot is free
 
     async def _drain(self) -> None:
-        """Wait for in-flight jobs until they finish, the timeout passes or a forced stop."""
+        """Wait for in-flight jobs until they finish, the timeout passes or a forced stop.
+
+        After the timeout, async handlers are cancelled and their jobs released.
+        Sync handlers are waited for (the heartbeat keeps their leases alive),
+        because their thread would carry on after a release while another
+        worker runs the same attempt. Only a forced stop gives up on them.
+        """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.shutdown_timeout
-        pending = set(self._running)
+        jobs = dict(self._running)
+        pending = set(jobs)
         while pending and self.shutdown_timeout > 0 and loop.time() < deadline:
             # Short slices so a second signal (shutdown_timeout = 0) takes effect quickly.
             _, pending = await asyncio.wait(pending, timeout=min(0.1, deadline - loop.time()))
-        if pending:
-            log.warning("releasing %d unfinished job(s)", len(pending))
-        for task in pending:
+        threads = {task for task in pending if jobs[task].id in self._threads}
+        if pending - threads:
+            log.warning("releasing %d unfinished job(s)", len(pending - threads))
+        for task in pending - threads:
+            task.cancel()
+        if threads and self.shutdown_timeout > 0:
+            log.warning(
+                "waiting for %d sync handler(s) to return; threads cannot be interrupted",
+                len(threads),
+            )
+        while threads and self.shutdown_timeout > 0:
+            _, threads = await asyncio.wait(threads, timeout=0.1)
+        for task in threads:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
 
@@ -278,8 +299,21 @@ class Worker:
         try:
             result = await self._invoke(job)
         except asyncio.CancelledError:
-            await self._release(job)
-            self._notify_hooks(job, "released", time.perf_counter() - started)
+            if job.id in self._threads:
+                # Forced stop while the thread still runs: it may yet finish its
+                # side effects, so the attempt is not handed back uncharged. The
+                # reaper recovers the job once the lease runs out. Cancelling the
+                # future only detaches it, so the thread does not call back into
+                # a loop that is about to close.
+                self._threads[job.id].cancel()
+                log.warning(
+                    "abandoning job %d: its sync handler is still running; the lease will expire",
+                    job.id,
+                )
+                self._notify_hooks(job, "abandoned", time.perf_counter() - started)
+            else:
+                await self._release(job)
+                self._notify_hooks(job, "released", time.perf_counter() - started)
             raise
         except Exception as exc:
             self.failed += 1
@@ -306,14 +340,37 @@ class Worker:
             args.append(JobContext(job=job, worker_id=self.id))
 
         if task.is_async:
-            call = task.fn(*args)
-        else:
-            loop = asyncio.get_running_loop()
-            ctx = contextvars.copy_context()
-            call = loop.run_in_executor(self._executor, functools.partial(ctx.run, task.fn, *args))
-        if task.options.timeout is not None:
-            return await asyncio.wait_for(call, task.options.timeout)
-        return await call
+            if task.options.timeout is not None:
+                return await asyncio.wait_for(task.fn(*args), task.options.timeout)
+            return await task.fn(*args)
+        return await self._run_in_thread(job, task, args)
+
+    async def _run_in_thread(self, job: Job, task: Task[Any], args: list[Any]) -> Any:
+        """Run a sync handler on the pool and keep the job until the thread returns.
+
+        Cancelling the future of a running thread would only detach it, so the
+        future is always shielded. On a timeout the attempt still fails with
+        ``TimeoutError``, but only once the thread is done, so that the retry
+        cannot run next to it.
+        """
+        loop = asyncio.get_running_loop()
+        ctx = contextvars.copy_context()
+        thread = loop.run_in_executor(self._executor, functools.partial(ctx.run, task.fn, *args))
+        self._threads[job.id] = thread
+        thread.add_done_callback(lambda _: self._threads.pop(job.id, None))
+        if task.options.timeout is None:
+            return await asyncio.shield(thread)
+        try:
+            return await asyncio.wait_for(asyncio.shield(thread), task.options.timeout)
+        except TimeoutError:
+            log.warning(
+                "job %d (%s) timed out; waiting for its thread before recording the failure",
+                job.id,
+                job.task,
+            )
+            with contextlib.suppress(Exception):
+                await asyncio.shield(thread)
+            raise
 
     async def _record_success(self, job: Job, result: Any) -> None:
         try:

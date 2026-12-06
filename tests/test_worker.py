@@ -276,6 +276,105 @@ async def test_shutdown_timeout_releases_unfinished_jobs(app: PgQueue) -> None:
     assert "shut down" in job.last_error
 
 
+async def test_shutdown_timeout_waits_for_a_sync_handler_instead_of_releasing_it(
+    app: PgQueue,
+) -> None:
+    # A thread cannot be cancelled. Releasing its job would let another worker
+    # start the same attempt while this thread is still running it.
+    gate = threading.Event()
+    runs = 0
+
+    @app.task()
+    def blocking(payload: Item) -> None:
+        nonlocal runs
+        runs += 1
+        gate.wait(10)
+
+    job_id = await blocking.enqueue(Item(n=1))
+    worker = make_worker(app, shutdown_timeout=0.2, lease_seconds=0.6)
+    task = asyncio.create_task(worker.run())
+    try:
+        await wait_until(all_in(app, "running", 1))
+        worker.stop()
+        await asyncio.sleep(1.0)  # past the shutdown timeout and the first lease
+
+        assert not task.done()
+        job = await app.get_job(job_id)
+        assert job is not None
+        assert job.status is JobStatus.RUNNING
+        assert job.locked_by == worker.id
+    finally:
+        gate.set()
+    await asyncio.wait_for(task, 5)
+
+    job = await app.get_job(job_id)
+    assert job is not None
+    assert job.status is JobStatus.SUCCEEDED
+    assert job.attempts == 1
+    assert runs == 1
+
+
+async def test_forced_stop_leaves_a_running_sync_handler_to_its_lease(app: PgQueue) -> None:
+    gate = threading.Event()
+
+    @app.task()
+    def blocking(payload: Item) -> None:
+        gate.wait(10)
+
+    job_id = await blocking.enqueue(Item(n=1))
+    worker = make_worker(app, shutdown_timeout=60)
+    task = asyncio.create_task(worker.run())
+    try:
+        await wait_until(all_in(app, "running", 1))
+        worker.stop()
+        await asyncio.sleep(0.2)
+        worker.shutdown_timeout = 0  # what a second SIGTERM does
+        await asyncio.wait_for(task, 5)
+
+        # Not handed back as an uncharged attempt: the thread may still finish
+        # its side effects. The reaper takes over once the lease runs out.
+        job = await app.get_job(job_id)
+        assert job is not None
+        assert job.status is JobStatus.RUNNING
+        assert job.attempts == 1
+    finally:
+        gate.set()
+
+
+async def test_sync_handler_keeps_its_job_until_the_timed_out_thread_returns(
+    app: PgQueue,
+) -> None:
+    gate = threading.Event()
+
+    @app.task(timeout=0.1, max_attempts=2, retry=FAST_RETRY)
+    def blocking(payload: Item) -> None:
+        gate.wait(10)
+
+    job_id = await blocking.enqueue(Item(n=1))
+    async with running(make_worker(app)) as worker:
+        try:
+            await wait_until(all_in(app, "running", 1))
+            await asyncio.sleep(0.5)  # well past the timeout
+
+            # With the job retried now, attempt 2 would start next to the
+            # thread that is still running attempt 1.
+            job = await app.get_job(job_id)
+            assert job is not None
+            assert job.status is JobStatus.RUNNING
+            assert job.attempts == 1
+            assert worker.in_flight == 1
+        finally:
+            gate.set()
+        # Attempt 1 is recorded as timed out; attempt 2 finds the gate open.
+        await wait_until(all_in(app, "succeeded", 1))
+
+    job = await app.get_job(job_id)
+    assert job is not None
+    assert job.attempts == 2
+    assert job.last_error is not None
+    assert "TimeoutError" in job.last_error
+
+
 def test_worker_validates_arguments() -> None:
     app = PgQueue("postgresql://localhost/unused")
     with pytest.raises(ValueError, match="concurrency"):
