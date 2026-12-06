@@ -34,6 +34,8 @@
     since: Date.now(), // when the current connection attempt started
     checking: false,
     serverAt: 0, // the snapshot's own clock (ms)
+    previousAt: 0, // the clock of the snapshot before, to tell new claims from old jobs
+    rejoined: true, // the first snapshot after (re)connecting: nothing to animate against
     clockOffset: 0, // browser clock minus server clock
     bays: new Map(), // worker id -> bay elements and its slot assignment
     strips: new Map(), // "id:attempt" -> strip elements and the job it shows
@@ -148,7 +150,8 @@
   // It stops when the page stops receiving: paused or stale figures do not pretend to move.
   function serverNow() {
     if (state.paused || document.body.dataset.stale === "true") return state.serverAt;
-    return Math.min(Date.now() - state.clockOffset, state.serverAt + 2000);
+    // Polling brings a snapshot every POLL_MS plus the round trip; STALE_MS covers both.
+    return Math.min(Date.now() - state.clockOffset, state.serverAt + STALE_MS);
   }
 
   // A cheap deterministic hash in [0, 1), so a mark keeps its place from frame to frame.
@@ -228,8 +231,8 @@
   function workerState(w, now) {
     if (!w.alive) return "lost";
     const age = (now - Date.parse(w.last_seen_at)) / 1000;
-    // Heartbeats come every lease/3; two missed ones and the worker is presumed gone.
-    return age > w.lease_seconds / 3 + 2 ? "silent" : "ok";
+    // Heartbeats come every lease/3 by default; two missed ones and the worker is presumed gone.
+    return age > (2 * w.lease_seconds) / 3 + 1 ? "silent" : "ok";
   }
 
   function beatText(w, kind, now) {
@@ -247,13 +250,14 @@
     const beat = el("span", { class: "beat-text" });
     const use = el("span", { class: "use" });
     const done = el("span", { class: "done" });
+    const failed = el("span");
     const slots = el("ol", { class: "slots", "aria-label": "Slots" });
     li.append(
       el("div", { class: "bay-head" }, el("span", { class: "bay-name" }, id, host), el("span", { class: "bay-beat" }, pulse, beat)),
       slots,
-      el("div", { class: "bay-foot" }, use, done),
+      el("div", { class: "bay-foot" }, use, el("span", {}, done, failed)),
     );
-    return { li, id, host, pulse, beat, use, done, slots, assigned: [], lastSeen: w.last_seen_at };
+    return { li, id, host, pulse, beat, use, done, failed, slots, assigned: [], lastSeen: w.last_seen_at };
   }
 
   function makeStrip(job) {
@@ -294,7 +298,10 @@
     const now = state.serverAt;
     const board = $("board");
     const list = $("workers");
-    const animate = state.ticks > 0 && !motion.matches && !document.hidden;
+    const animate = !state.rejoined && !motion.matches && !document.hidden;
+    // The snapshot lists at most 40 running jobs, most recently started first: a long job can
+    // drop off the list without finishing. Only the feed then says that a job really left.
+    const listedAll = data.running.length >= 40;
     const focusedStrip = document.activeElement?.classList.contains("strip") ? document.activeElement : null;
     const feedById = new Map(data.feed.map((item) => [item.id, item]));
     const kinds = new Map(data.workers.map((w) => [w.id, workerState(w, now)]));
@@ -312,6 +319,7 @@
       const job = current.get(id);
       if (job && job.attempts === was.attempts && job.locked_by === was.worker) continue;
       const strip = state.strips.get(was.key);
+      if (!job && listedAll && !feedById.has(id)) continue;
       const fromSilent = was.kind !== "ok";
       if (fromSilent) state.orphans.set(id, { from: shortId(was.worker), at: Date.now() });
       if (strip && animate) leaving.push({ rect: strip.button.getBoundingClientRect(), to: destination(id, feedById, fromSilent) });
@@ -330,7 +338,6 @@
 
     const live = new Set();
     const arriving = [];
-    const listedAll = data.running.length >= 40; // the snapshot lists at most 40 running jobs
     shown.forEach((w, index) => {
       let bay = state.bays.get(w.id);
       if (!bay) { bay = makeBay(w); state.bays.set(w.id, bay); }
@@ -348,7 +355,10 @@
         // The running list is current; in_flight is as old as the worker's last heartbeat.
         ? `${fmt.format(listedAll ? Math.max(held, w.in_flight) : held)} of ${fmt.format(w.concurrency)} slots in use`
         : held ? `${held} lease${held === 1 ? "" : "s"} running out; another worker's reaper takes them back` : "holds no jobs");
-      setNodeText(bay.done, `${fmt.format(w.processed)} done · ${fmt.format(w.failed)} failed`);
+      const hidden = Math.max(0, held - SLOTS_MAX);
+      setNodeText(bay.done, `${hidden ? `${fmt.format(hidden)} more running · ` : ""}${fmt.format(w.processed)} done · `);
+      setNodeText(bay.failed, `${fmt.format(w.failed)} failed`);
+      bay.failed.classList.toggle("failed", w.failed > 0);
 
       // Keep each job in the slot it took; new jobs take the first free one.
       const count = Math.min(Math.max(w.concurrency, held), SLOTS_MAX);
@@ -387,7 +397,8 @@
         setNodeText(strip.att, `${job.attempts}/${job.max_attempts}`);
         strip.att.classList.toggle("again", job.attempts > 1);
         strip.button.setAttribute("aria-label", stripLabel(job, now, recovered));
-        if (isNew && animate) {
+        const claimedNow = Date.parse(job.started_at) > state.previousAt - 250;
+        if (isNew && animate && claimedNow) {
           strip.button.classList.add("entering");
           arriving.push({ strip, queue: job.queue });
         }
@@ -727,6 +738,7 @@
 
   function render(data) {
     state.last = data;
+    state.previousAt = state.rejoined ? Date.parse(data.now) : state.serverAt;
     state.serverAt = Date.parse(data.now);
     state.clockOffset = Date.now() - state.serverAt;
     renderFigures(data);
@@ -737,6 +749,7 @@
     renderFeed(data);
     renderPeriodic(data);
     renderTabs(data);
+    state.rejoined = false;
     // Refresh the problems list every few snapshots, and sooner when its count changes,
     // but at most every other snapshot: each refresh is a query of this tab's own.
     const count = data.totals[state.problemStatus] || 0;
@@ -813,6 +826,9 @@
   function connect() {
     stop();
     state.since = Date.now();
+    // What happened while the page was hidden or paused is not replayed as movement.
+    state.rejoined = true;
+    state.orphans.clear();
     if (typeof EventSource === "undefined") { poll(); return; }
     const source = new EventSource("api/stream");
     state.source = source;
