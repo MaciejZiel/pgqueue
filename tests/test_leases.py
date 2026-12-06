@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 
+import asyncpg
 from pydantic import BaseModel
 
 from pgqueue import JobContext, JobStatus, PgQueue, RetryPolicy
@@ -99,3 +101,69 @@ async def test_heartbeat_reports_lost_leases(app: PgQueue) -> None:
 
     held = await app.store.heartbeat([j.id for j in jobs], "w", lease_seconds=60)
     assert held == {jobs[1].id}
+
+
+async def test_leases_are_extended_even_if_the_worker_registry_update_fails(
+    app: PgQueue,
+) -> None:
+    @app.task()
+    async def slow(payload: Item) -> None: ...
+
+    await slow.enqueue(Item(n=1))
+    worker = Worker(app, lease_seconds=30)
+    worker._heartbeat_store = app.store  # what run() sets up, minus the extra pool
+    [job] = await app.store.claim(["default"], limit=1, worker_id=worker.id, lease_seconds=1)
+    worker._running[asyncio.create_task(asyncio.sleep(0))] = job
+
+    async def broken_touch(*args: object, **kwargs: object) -> None:
+        raise ConnectionError("pgqueue_workers is locked")
+
+    app.store.touch_worker = broken_touch  # type: ignore[method-assign]
+    with contextlib.suppress(ConnectionError):
+        await worker._heartbeat()
+
+    remaining = await app.pool.fetchval(
+        "SELECT extract(epoch FROM locked_until - now()) FROM pgqueue_jobs WHERE id = $1", job.id
+    )
+    assert remaining > 20
+
+
+async def test_heartbeat_does_not_wait_for_handlers_holding_every_pool_connection(
+    clean_db: str,
+) -> None:
+    # Handlers that keep a connection (a long transaction, say) must not starve
+    # the heartbeat: a lapsed lease hands a healthy job to another worker.
+    app = PgQueue(clean_db, pool_max_size=2)
+    gate = asyncio.Event()
+
+    @app.task()
+    async def hold_connection(payload: Item) -> None:
+        async with app.pool.acquire():
+            await gate.wait()
+
+    # The app's pool is exhausted on purpose, so the test watches through its own connection.
+    observer = await asyncpg.connect(clean_db)
+
+    async def both_running() -> bool:
+        held: int = await observer.fetchval(
+            "SELECT count(*) FROM pgqueue_jobs WHERE status = 'running'"
+        )
+        return held == 2
+
+    try:
+        async with app:
+            await hold_connection.enqueue_many([Item(n=i) for i in range(2)])
+            worker = Worker(app, concurrency=2, poll_interval=0.05, lease_seconds=0.6)
+            async with running(worker):
+                try:
+                    await wait_until(both_running)
+                    await asyncio.sleep(1.2)  # two lease periods
+                    lapsed = await observer.fetchval(
+                        "SELECT count(*) FROM pgqueue_jobs WHERE locked_until < now()"
+                    )
+                finally:
+                    gate.set()
+                await wait_until(all_in(app, "succeeded", 2))
+    finally:
+        await observer.close()
+    assert lapsed == 0

@@ -8,7 +8,7 @@ import pytest
 from pydantic import BaseModel
 
 from pgqueue import JobContext, JobStatus, PermanentError, PgQueue, Retry, RetryPolicy
-from pgqueue.worker import Worker
+from pgqueue.worker import POOL_HEADROOM, Worker
 
 from .helpers import all_in, count, running, wait_until
 
@@ -412,6 +412,7 @@ async def test_heartbeat_does_not_warn_about_jobs_that_finished_meanwhile(
 
     await slow.enqueue(Item(n=1))
     worker = make_worker(app)
+    worker._heartbeat_store = app.store  # what run() sets up, minus the extra pool
     [job] = await app.store.claim(["default"], limit=1, worker_id=worker.id, lease_seconds=30)
     task = asyncio.create_task(asyncio.sleep(10))
     worker._running[task] = job
@@ -441,6 +442,7 @@ async def test_heartbeat_still_warns_when_a_running_job_lost_its_lease(
 
     await slow.enqueue(Item(n=1))
     worker = make_worker(app)
+    worker._heartbeat_store = app.store  # what run() sets up, minus the extra pool
     [job] = await app.store.claim(["default"], limit=1, worker_id=worker.id, lease_seconds=30)
     task = asyncio.create_task(asyncio.sleep(10))
     worker._running[task] = job
@@ -452,3 +454,22 @@ async def test_heartbeat_still_warns_when_a_running_job_lost_its_lease(
     task.cancel()
 
     assert f"lost the lease on job {job.id}" in caplog.text
+
+
+async def test_worker_sizes_the_pool_for_its_concurrency(clean_db: str) -> None:
+    sized_by_worker = PgQueue(clean_db)
+    worker = make_worker(sized_by_worker, concurrency=32)
+    async with running(worker):
+        await wait_until(lambda: _connected(sized_by_worker))
+        assert sized_by_worker.pool.get_max_size() == 32 + POOL_HEADROOM
+    await sized_by_worker.close()
+
+    explicit = PgQueue(clean_db, pool_max_size=4)
+    async with running(make_worker(explicit, concurrency=32)):
+        await wait_until(lambda: _connected(explicit))
+        assert explicit.pool.get_max_size() == 4
+    await explicit.close()
+
+
+async def _connected(app: PgQueue) -> bool:
+    return app._pool is not None

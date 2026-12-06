@@ -38,8 +38,13 @@ from pgqueue.notify import Listener
 from pgqueue.outcomes import decide_failure, format_error
 from pgqueue.periodic import PeriodicScheduler
 from pgqueue.schema import NOTIFY_CHANNEL, JobStatus
+from pgqueue.store import JobPool, JobStore, create_pool
 
 log = logging.getLogger("pgqueue.worker")
+
+# Connections on top of one per job slot: the claim loop, the reaper and the
+# periodic scheduler. Used when the app does not set pool_max_size itself.
+POOL_HEADROOM = 3
 
 
 def default_worker_id() -> str:
@@ -99,6 +104,11 @@ class Worker:
         self._wakeup = asyncio.Event()
         self._stopping = asyncio.Event()
         self._executor: ThreadPoolExecutor | None = None
+        # The heartbeat gets a connection of its own: handlers may hold every
+        # connection of the app's pool, and a lease that lapses while they do
+        # hands a healthy job to another worker.
+        self._heartbeat_pool: JobPool | None = None
+        self._heartbeat_store: JobStore | None = None
         self._background: list[asyncio.Task[None]] = []
         # Called as hook(job, outcome, seconds) after every attempt; outcome is
         # succeeded, retrying, failed, dead, released or abandoned (a forced
@@ -146,7 +156,16 @@ class Worker:
 
     async def run(self) -> None:
         """Run until :meth:`stop` is called, then drain in-flight jobs."""
-        await self.app.connect()
+        await self.app.connect(pool_size=self.concurrency + POOL_HEADROOM)
+        if self.app.pool_max_size is not None and self.app.pool_max_size < self.concurrency:
+            log.warning(
+                "pool_max_size=%d is below concurrency=%d: handlers that use app.pool "
+                "will wait for each other",
+                self.app.pool_max_size,
+                self.concurrency,
+            )
+        self._heartbeat_pool = await create_pool(self.app.dsn, min_size=1, max_size=1)
+        self._heartbeat_store = JobStore(self._heartbeat_pool)
         self._executor = ThreadPoolExecutor(
             max_workers=self.concurrency, thread_name_prefix="pgqueue-sync"
         )
@@ -179,6 +198,8 @@ class Worker:
                 task.cancel()
             await asyncio.gather(*self._background, return_exceptions=True)
             self._executor.shutdown(wait=False, cancel_futures=True)
+            await self._heartbeat_pool.close()
+            self._heartbeat_store = None
             with contextlib.suppress(Exception):
                 await self.app.store.deregister_worker(self.id)
             log.info(
@@ -266,21 +287,25 @@ class Worker:
                 log.exception("background %s failed; will retry", action.__name__)
 
     async def _heartbeat(self) -> None:
-        await self.app.store.touch_worker(
+        # Leases first: the registry row is only for the dashboard, and an
+        # error there must not cost a job its lease.
+        if self._heartbeat_store is None:
+            raise RuntimeError("the worker is not running")
+        store = self._heartbeat_store
+        jobs = {job.id: job for job in self._running.values()}
+        if jobs:
+            held = await store.heartbeat(list(jobs), self.id, lease_seconds=self.lease_seconds)
+            still_running = {job.id for job in self._running.values()}
+            # A job that finished while the heartbeat was in flight is not a lost lease.
+            for job_id in (jobs.keys() - held) & still_running:
+                log.warning(
+                    "lost the lease on job %d (%s); its outcome will be discarded",
+                    job_id,
+                    jobs[job_id].task,
+                )
+        await store.touch_worker(
             self.id, in_flight=self.in_flight, processed=self.processed, failed=self.failed
         )
-        jobs = {job.id: job for job in self._running.values()}
-        if not jobs:
-            return
-        held = await self.app.store.heartbeat(list(jobs), self.id, lease_seconds=self.lease_seconds)
-        still_running = {job.id for job in self._running.values()}
-        # A job that finished while the heartbeat was in flight is not a lost lease.
-        for job_id in (jobs.keys() - held) & still_running:
-            log.warning(
-                "lost the lease on job %d (%s); its outcome will be discarded",
-                job_id,
-                jobs[job_id].task,
-            )
 
     async def _reap(self) -> None:
         for job_id, status, owner in await self.app.store.reap_expired():

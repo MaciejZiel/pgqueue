@@ -21,6 +21,7 @@ from pgqueue.store import JobPool, JobStore, create_pool
 
 DEFAULT_QUEUE = "default"
 DEFAULT_MAX_ATTEMPTS = 5
+DEFAULT_POOL_MAX_SIZE = 10
 
 
 def resolve_schedule(
@@ -233,7 +234,9 @@ class PgQueue:
     ...     await send_welcome.enqueue(Welcome(user_id=42))
     """
 
-    def __init__(self, dsn: str, *, pool_min_size: int = 1, pool_max_size: int = 10) -> None:
+    def __init__(
+        self, dsn: str, *, pool_min_size: int = 1, pool_max_size: int | None = None
+    ) -> None:
         self.dsn = asyncpg_dsn(dsn)
         self.pool_min_size = pool_min_size
         self.pool_max_size = pool_max_size
@@ -244,10 +247,18 @@ class PgQueue:
 
     # -- lifecycle --------------------------------------------------------------------------
 
-    async def connect(self) -> None:
+    async def connect(self, *, pool_size: int | None = None) -> None:
+        """Open the connection pool (a no-op if it is open).
+
+        Without an explicit ``pool_max_size`` the pool holds up to
+        ``pool_size`` connections, or 10. A worker passes its concurrency plus
+        a little headroom, so that handlers which use ``app.pool`` do not
+        queue for connections.
+        """
         if self._pool is None:
+            max_size = self.pool_max_size or pool_size or DEFAULT_POOL_MAX_SIZE
             self._pool = await create_pool(
-                self.dsn, min_size=self.pool_min_size, max_size=self.pool_max_size
+                self.dsn, min_size=min(self.pool_min_size, max_size), max_size=max_size
             )
             self._store = JobStore(self._pool)
 
