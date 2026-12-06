@@ -85,9 +85,6 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", file=sys.stderr, flush=True)
 
 
-# -- pgqueue side ---------------------------------------------------------------------------------
-
-
 async def prepare_database() -> None:
     parts = urlsplit(DSN)
     name = parts.path.lstrip("/")
@@ -209,9 +206,6 @@ async def pg_pickup(rate: int, seconds: int, size: int, workers: int) -> Record:
     return {"jobs": total, "latency_ms": summarize([float(r["ms"]) for r in rows])}
 
 
-# -- Celery side ----------------------------------------------------------------------------------
-
-
 class CeleryBench:
     def __init__(self) -> None:
         import redis
@@ -310,9 +304,6 @@ class CeleryBench:
             stop(procs)
         ms = [float(v) * 1000 for v in self.redis.lrange("bench:pickup_s", 0, -1)]
         return {"jobs": total, "latency_ms": summarize(ms)}
-
-
-# -- orchestration --------------------------------------------------------------------------------
 
 
 def sh(cmd: str) -> str:

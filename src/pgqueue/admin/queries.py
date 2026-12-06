@@ -253,8 +253,6 @@ async def requeue_all(conn: AsyncConnection, *, queue: str, status: JobStatus) -
     return result.rowcount
 
 
-# -- live view -----------------------------------------------------------------------------
-
 _LATENCY = text(
     """
     SELECT

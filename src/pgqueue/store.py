@@ -298,8 +298,6 @@ class JobStore:
         rows = await self.pool.fetch(_REAP, limit)
         return [(row["id"], JobStatus(row["status"]), row["locked_by"]) for row in rows]
 
-    # -- worker registry ------------------------------------------------------------------
-
     async def register_worker(
         self, worker_id: str, *, queues: Sequence[str], concurrency: int, lease_seconds: float
     ) -> None:

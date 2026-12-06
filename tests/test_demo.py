@@ -48,9 +48,6 @@ async def demo_app(clean_db: str) -> AsyncIterator[PgQueue]:
     await tasks.app.close()
 
 
-# -- settings ---------------------------------------------------------------------------------
-
-
 def test_settings_defaults_and_overrides() -> None:
     env = {
         "PGQUEUE_DSN": "postgresql://x/y",
@@ -71,9 +68,6 @@ def test_settings_defaults_and_overrides() -> None:
 def test_settings_require_a_database() -> None:
     with pytest.raises(SystemExit):
         Settings.from_env({})
-
-
-# -- tasks ------------------------------------------------------------------------------------
 
 
 async def test_charge_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -106,9 +100,6 @@ def test_all_queues_are_declared() -> None:
         "reports.minutely",
         "reports.digest",
     }
-
-
-# -- generator --------------------------------------------------------------------------------
 
 
 def test_generator_pacing_carries_fractions(settings: Settings) -> None:
@@ -207,9 +198,6 @@ async def _succeeded_at_least(app: PgQueue, n: int) -> bool:
     )
 
 
-# -- retention --------------------------------------------------------------------------------
-
-
 async def test_sweep_deletes_old_and_excess_finished_jobs_only(demo_app: PgQueue) -> None:
     pool = demo_app.pool
     await pool.execute(
@@ -275,9 +263,6 @@ async def test_the_cap_never_deletes_a_job_that_is_being_requeued(demo_app: PgQu
     )
 
 
-# -- supervisor -------------------------------------------------------------------------------
-
-
 def test_worker_command_uses_the_demo_app_and_a_short_lease(settings: Settings) -> None:
     command = worker_command(settings)
 
@@ -310,9 +295,6 @@ def test_the_supervisor_never_kills_the_last_worker(settings: Settings) -> None:
     victim = supervisor.kill_one()
     assert victim in (1, 2)
     assert supervisor.kills == 1
-
-
-# -- server -----------------------------------------------------------------------------------
 
 
 async def test_the_demo_serves_the_full_admin(demo_app: PgQueue, settings: Settings) -> None:

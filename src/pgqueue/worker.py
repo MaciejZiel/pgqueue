@@ -83,8 +83,7 @@ class Worker:
         self.lease_seconds = lease_seconds
         self.shutdown_timeout = shutdown_timeout
         self.id = worker_id or default_worker_id()
-        # Three heartbeats per lease: one can be lost or late without the
-        # lease expiring under a healthy worker.
+        # Three heartbeats per lease, so one lost or late heartbeat does not expire it.
         self.heartbeat_interval = heartbeat_interval or lease_seconds / 3
         self.reap_interval = reap_interval or lease_seconds / 2
         self.periodic_interval = periodic_interval
@@ -98,34 +97,21 @@ class Worker:
         self.processed = 0
         self.failed = 0
         self._running: dict[asyncio.Task[None], Job] = {}
-        # Sync handlers whose thread has not returned yet, by the job's task (not
-        # job id: a job whose lease lapsed can be claimed again while the old
-        # thread runs). A thread cannot be cancelled, so these jobs are never
-        # handed back early.
+        # Sync handlers whose thread has not returned, keyed by task rather than job id:
+        # a job whose lease lapsed can be claimed again while the old thread still runs.
         self._threads: dict[asyncio.Task[Any], asyncio.Future[Any]] = {}
-        # Sync jobs past their task timeout whose thread still runs. Their leases
-        # are no longer extended, so the reaper recovers a thread that hangs.
-        self._overdue: set[asyncio.Task[Any]] = set()
-        # Jobs whose handler has returned and whose outcome is being written.
-        # Cancelling them would leave a finished job to the reaper, which runs it again.
-        self._finishing: set[asyncio.Task[Any]] = set()
-        # Sync handlers a forced stop left running. The CLI exits without waiting for them.
-        self.abandoned_threads = 0
+        self._overdue: set[asyncio.Task[Any]] = set()  # sync jobs past their timeout
+        self._finishing: set[asyncio.Task[Any]] = set()  # outcome being written
+        self.abandoned_threads = 0  # sync handlers left running by a forced stop
         self._wakeup = asyncio.Event()
         self._stopping = asyncio.Event()
         self._executor: ThreadPoolExecutor | None = None
-        # The heartbeat gets a connection of its own: handlers may hold every
-        # connection of the app's pool, and a lease that lapses while they do
-        # hands a healthy job to another worker.
+        # A separate pool, so handlers holding every app connection cannot starve it.
         self._heartbeat_pool: JobPool | None = None
         self._heartbeat_store: JobStore | None = None
         self._background: list[asyncio.Task[None]] = []
-        # Called as hook(job, outcome, seconds) after every attempt; outcome is
-        # succeeded, retrying, failed, dead, released or abandoned (a forced
-        # stop left a sync handler running). Used for metrics.
+        # hook(job, outcome, seconds) after every attempt; used for metrics.
         self.on_job_done: list[Callable[[Job, str, float], None]] = []
-
-    # -- control ------------------------------------------------------------------------------
 
     @property
     def in_flight(self) -> int:
@@ -161,8 +147,6 @@ class Worker:
 
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(signum, handle, signum)
-
-    # -- main loop ----------------------------------------------------------------------------
 
     async def run(self) -> None:
         """Run until :meth:`stop` is called, then drain in-flight jobs."""
@@ -300,8 +284,6 @@ class Worker:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
 
-    # -- leases ------------------------------------------------------------------------------
-
     async def _every(self, interval: float, action: Callable[[], Awaitable[None]]) -> None:
         while True:
             await asyncio.sleep(interval)
@@ -344,8 +326,6 @@ class Worker:
     async def _fire_periodic(self) -> None:
         assert self.scheduler is not None
         await self.scheduler.tick()
-
-    # -- running one job ---------------------------------------------------------------------
 
     async def _execute(self, job: Job) -> None:
         started = time.perf_counter()
