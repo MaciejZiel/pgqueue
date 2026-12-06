@@ -425,7 +425,9 @@ button:disabled { opacity: 0.55; cursor: default; }
 }
 
 .link {
-  padding: 0;
+  /* A taller hit area for touch, without making the table rows taller. */
+  margin: calc(-1 * var(--space-1)) 0;
+  padding: var(--space-1) 0;
   border: 0;
   background: none;
   color: var(--text);
@@ -567,6 +569,8 @@ pre.error { color: var(--failed-text); }
   .feed .when { grid-column: 2; text-align: left; }
   .spark-col { display: none; }
   .drawer { padding: var(--space-3) var(--space-3) var(--space-5); }
+  /* An empty table has nothing to scroll to: drop its header so the message fits the screen. */
+  table:has(td.empty) thead { display: none; }
   /* Keep the requeue button reachable while the problems table scrolls sideways. */
   th.actions-col, td.act { position: sticky; right: 0; background: var(--surface); box-shadow: -1px 0 0 var(--rule); }
 }
