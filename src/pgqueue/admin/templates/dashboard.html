@@ -31,12 +31,13 @@
   </header>
 
   <main id="main">
+    <p class="verdict" id="verdict"><span id="verdict-head">Waiting for the first snapshot</span><span class="clause" id="verdict-wait"></span><span class="clause" id="verdict-workers"></span></p>
+
     <section class="board" id="board" aria-label="Jobs from queue to worker to outcome">
       <section class="lane lane-queues" aria-labelledby="h-queues">
         <header class="lane-head">
           <h2 id="h-queues">Queues</h2>
-          <p class="figure"><span class="big" id="fig-waiting">–</span> <span class="unit">waiting</span></p>
-          <p class="sub">oldest wait <strong id="fig-wait">–</strong>, due and not yet claimed</p>
+          <p class="sub"><strong id="fig-waiting">–</strong> waiting · oldest wait <strong id="fig-wait">–</strong>, due and not yet claimed</p>
         </header>
         <table class="queues">
           <thead>
@@ -58,13 +59,12 @@
       <section class="lane lane-workers" aria-labelledby="h-workers">
         <header class="lane-head">
           <h2 id="h-workers">Workers</h2>
-          <p class="figure"><span class="big" id="fig-alive">–</span> <span class="unit" id="fig-alive-unit">alive</span></p>
           <p class="sub">pickup, due to claimed: <strong id="stat-pickup">–</strong> p50 / p95</p>
         </header>
         <ol class="bays" id="workers">
           <li class="empty">Loading…</li>
         </ol>
-        <p class="lost-earlier" id="lost-earlier" hidden></p>
+        <p class="lost-earlier" id="lost-earlier"></p>
       </section>
 
       <div class="gate" aria-hidden="true"></div>
@@ -72,21 +72,21 @@
       <section class="lane lane-finished" aria-labelledby="h-finished">
         <header class="lane-head">
           <h2 id="h-finished">Finished</h2>
-          <p class="figure"><span class="big" id="stat-rate">–</span> <span class="unit">jobs per second</span></p>
           <p class="sub">run time in the handler: <strong id="stat-run">–</strong> p50 / p95</p>
         </header>
-        <figure class="tape-figure">
-          <div class="tape" id="tape" role="img" aria-label="Finished jobs over the last minute"><canvas id="tape-canvas"></canvas></div>
-          <figcaption class="tape-key">
-            <span class="axis"><span>now</span><span id="tape-span">60 s ago</span></span>
-            <span class="key"><i class="mark-ok" aria-hidden="true"></i>succeeded <i class="mark-fail" aria-hidden="true"></i>failed or dead <span id="tape-scale">one mark per job</span></span>
-          </figcaption>
+        <figure class="rate">
+          <p class="figure"><span class="big" id="stat-rate">–</span> <span class="unit">jobs per second, last 10 s</span></p>
+          <svg class="spark" id="spark" viewBox="0 0 240 40" preserveAspectRatio="none" role="img" aria-label="Finished jobs over the last two minutes">
+            <path class="spark-base" d="M0 39 L240 39"></path>
+            <path class="spark-line" id="spark-line" d="M0 38 L240 38"></path>
+          </svg>
+          <figcaption class="spark-key"><span>2 min ago</span><span>now</span></figcaption>
         </figure>
         <dl class="outcomes">
           <div class="outcome retrying" id="out-retrying-box">
             <dt>Retrying</dt>
             <dd class="count" id="out-retrying">–</dd>
-            <dd class="note"><span id="stat-retries">–</span> extra attempts, last 60 s</dd>
+            <dd class="note"><span id="stat-retries">–</span> extra attempts, last 2 min</dd>
           </div>
           <div class="outcome stopped" id="out-stopped-box">
             <dt>Dead or failed</dt>
@@ -96,7 +96,6 @@
         </dl>
       </section>
 
-      <div class="flights" id="flights" aria-hidden="true"></div>
     </section>
 
     <section class="problems" aria-labelledby="h-problems">

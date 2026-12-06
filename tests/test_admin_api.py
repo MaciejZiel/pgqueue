@@ -187,6 +187,10 @@ async def test_dashboard_page_and_assets_are_served(client: Client) -> None:
     script = await client.get("/static/dashboard.js")
     assert script.status == 200
     assert "X-PgQueue-Action" in script.text  # the dashboard sends the CSRF header
+    # Live updates must never move the page: focus is restored without scrolling, and
+    # nothing scrolls an element into view on its own.
+    assert "preventScroll: true" in script.text
+    assert "scrollIntoView" not in script.text
 
 
 async def test_stylesheet_and_script_urls_change_with_their_content(client: Client) -> None:

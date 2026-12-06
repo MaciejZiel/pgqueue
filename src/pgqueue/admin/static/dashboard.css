@@ -48,7 +48,6 @@
   --bay: #23251f;
   --bay-ink: #e9eae2;
   --bay-ink-2: #b2b6a8;
-  --tape: #f6f4ec;
 
   --queued: #85620f;
   --queued-text: #6a4d08;
@@ -98,7 +97,6 @@
     --bay: #0d0e0b;
     --bay-ink: #e7e9e0;
     --bay-ink-2: #a3a799;
-    --tape: #23261f;
 
     --queued: #d4ac45;
     --queued-text: #ddb95a;
@@ -223,7 +221,33 @@ main {
   border-top: 2px solid var(--ink);
 }
 .lane { min-width: 0; }
-.lane-head { display: grid; gap: var(--space-1); min-height: 116px; margin-bottom: var(--space-3); }
+.verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  height: 2.1rem;
+  margin: var(--space-2) 0 var(--space-4);
+  overflow: hidden;
+  font: 600 1.625rem / 1.25 var(--display);
+  font-stretch: 82%;
+  text-wrap: balance;
+}
+#verdict-head { font-weight: 700; transition: color 400ms ease-out; }
+.verdict .clause { color: var(--ink-2); white-space: nowrap; }
+.verdict .clause::before { content: "·"; margin: 0 0.3em; }
+.verdict.wrong #verdict-head { color: var(--stopped-text); }
+.verdict.wrong #verdict-head::before {
+  content: "";
+  display: inline-block;
+  width: 0.5em;
+  height: 0.5em;
+  margin-right: 0.35em;
+  border-radius: 50%;
+  background: var(--stopped);
+  vertical-align: 0.08em;
+}
+
+.lane-head { display: grid; align-content: start; gap: var(--space-1); height: 72px; margin-bottom: var(--space-3); overflow: hidden; }
 .lane-head h2 { color: var(--ink-2); font-size: 1.0625rem; font-stretch: 85%; font-weight: 600; }
 .figure { margin: 0; line-height: 1; }
 .figure .big { font: 650 var(--fs-big) / 1 var(--display); font-stretch: 78%; letter-spacing: -0.01em; transition: color 200ms ease; }
@@ -232,12 +256,12 @@ main {
 .sub { margin: 0; color: var(--ink-2); font-size: var(--fs-meta); }
 .sub strong { color: var(--ink); font-weight: 700; white-space: nowrap; }
 
-/* A gate: the hand-over between two lanes. The flights cross it. */
+/* A gate: the hand-over between two lanes. */
 .gate { align-self: stretch; position: relative; }
 .gate::before {
   content: "";
   position: absolute;
-  top: 140px;
+  top: 96px;
   bottom: var(--space-2);
   left: 50%;
   border-left: 1px dashed var(--rule);
@@ -245,7 +269,7 @@ main {
 .gate::after {
   content: "";
   position: absolute;
-  top: 124px;
+  top: 80px;
   left: calc(50% - 5px);
   width: 8px;
   height: 8px;
@@ -282,16 +306,17 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
 .queues tbody th { padding-top: var(--space-3); padding-bottom: var(--space-3); border-bottom: 1px solid var(--rule-soft); font: 400 var(--fs-meta) var(--mono); text-align: left; vertical-align: top; }
 .queues tbody td { padding-top: var(--space-3); padding-bottom: var(--space-3); vertical-align: top; }
 .queues .waiting { font-weight: 700; }
-.queues .waiting .of { display: block; color: var(--retrying-text); font-size: var(--fs-meta); font-weight: 400; }
-.queues tr.row td.marks-cell { padding: 0 0 var(--space-3); border-bottom: 1px solid var(--rule-soft); }
+.marks-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); height: 18px; }
+.marks-line .of { flex: none; color: var(--retrying-text); font-size: var(--fs-meta); }
+.queues tr.row td.marks-cell { padding: 0 0 var(--space-2); border-bottom: 1px solid var(--rule-soft); }
 .queues tr.has-marks th, .queues tr.has-marks td { border-bottom: 0; padding-bottom: var(--space-1); }
 
 .marks {
   display: flex;
   flex-direction: row-reverse;
-  flex-wrap: wrap-reverse;
   gap: 3px;
-  min-height: 14px;
+  height: 14px;
+  overflow: hidden;
 }
 .mark {
   width: 4px;
@@ -300,8 +325,6 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
   background: var(--queued);
 }
 .mark.retrying { background: transparent; box-shadow: inset 0 0 0 1.5px var(--retrying); }
-.mark.new { animation: mark-in 220ms var(--ease-out); }
-@keyframes mark-in { from { opacity: 0; transform: translateX(-6px); } }
 .marks .more { align-self: center; margin-right: var(--space-1); color: var(--ink-2); font-size: var(--fs-meta); }
 
 /* Workers lane: a dark bay per worker, a paper strip per running job. */
@@ -314,11 +337,13 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
   border-radius: var(--radius);
   background: var(--bay);
   color: var(--bay-ink);
-  transition: background-color 300ms ease;
+  transition: background-color 400ms var(--ease-out);
 }
 .bay-head {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  height: 1.45em;
+  overflow: hidden;
   align-items: baseline;
   justify-content: space-between;
   gap: var(--space-1) var(--space-3);
@@ -328,7 +353,7 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
 .bay-name { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; }
 .bay-name .id { font: 700 var(--fs-meta) var(--mono); color: var(--bay-ink); }
 .bay-name .host { overflow: hidden; color: var(--bay-ink-2); text-overflow: ellipsis; white-space: nowrap; }
-.bay-beat { color: var(--bay-ink-2); white-space: nowrap; }
+.bay-beat { flex: none; color: var(--bay-ink-2); white-space: nowrap; }
 .bay-beat .pulse {
   display: inline-block;
   width: 7px;
@@ -338,16 +363,13 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
   background: var(--succeeded);
   vertical-align: 0;
 }
-.bay-beat .pulse.beat { animation: beat 600ms var(--ease-out); }
-@keyframes beat { from { transform: scale(1.7); } }
-.bay-foot { display: flex; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-2); color: var(--bay-ink-2); font-size: var(--fs-meta); }
+.bay-foot { display: flex; justify-content: space-between; gap: var(--space-3); height: 1.45em; margin-top: var(--space-2); overflow: hidden; color: var(--bay-ink-2); font-size: var(--fs-meta); white-space: nowrap; }
+.bay-foot .use { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bay-foot > span:last-child { flex: none; }
 .bay-foot .failed { color: color-mix(in srgb, var(--stopped) 70%, var(--bay-ink)); }
 
 .slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
 .slot { min-width: 0; height: 58px; border-radius: 2px; }
-.slot.vacant { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bay-ink) 13%, transparent); }
-.bay.idle .slots { display: none; }
-.slot.unlisted { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--bay-ink) 14%, transparent) 0 2px, transparent 2px 6px); }
 
 .strip {
   display: grid;
@@ -366,7 +388,7 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: transform 160ms var(--ease-out), background-color 300ms ease;
+  transition: transform 160ms var(--ease-out), background-color 400ms var(--ease-out), opacity 400ms var(--ease-out);
 }
 .strip:active { transform: scale(0.98); }
 .strip:focus-visible { outline-color: var(--paper); outline-offset: 2px; }
@@ -386,8 +408,17 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
 .strip .tag { display: none; }
 .strip.recovered .tag { display: block; grid-column: 1 / -1; overflow: hidden; color: var(--retrying-text); font-size: 0.6875rem; line-height: 1.6; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .strip.recovered .task { display: none; }
-.strip.entering { animation: strip-in 240ms var(--ease-out); }
-@keyframes strip-in { from { opacity: 0; transform: translateX(-12px); } }
+.strip.entering { animation: strip-in 400ms var(--ease-out); }
+@keyframes strip-in { from { opacity: 0; } }
+/* A job that left its slot: it stays a moment, says how it ended, then fades out. */
+.strip.ended { background: color-mix(in srgb, var(--paper) 80%, var(--bay)); }
+.strip.ended .bar { visibility: hidden; }
+.strip.ended .left { min-width: 0; font-weight: 700; font-size: 0.75rem; }
+.strip.ended-ok .left { color: var(--succeeded-text); }
+.strip.ended-retry .left { color: var(--retrying-text); }
+.strip.ended-stopped .left { color: var(--stopped-text); }
+.strip.ended-gone .left { color: var(--paper-ink-2); }
+.strip.gone { opacity: 0; pointer-events: none; }
 
 /* A worker that stopped sending heartbeats: the bay goes dark and is hatched. Its leases are
    no longer topped up, so their bars run down to the reaper. */
@@ -401,23 +432,15 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
 .bay[data-state="silent"] .bay-beat, .bay[data-state="lost"] .bay-beat { color: color-mix(in srgb, var(--stopped) 55%, var(--bay-ink)); font-weight: 700; }
 .bay[data-state="lost"] .bay-name .id { text-decoration: line-through; text-decoration-color: var(--stopped); }
 
-.lost-earlier { margin: var(--space-3) 0 0; color: var(--ink-2); font-size: var(--fs-meta); }
-.lost-earlier .mono { color: var(--ink); }
+.lost-earlier { height: 1.45em; margin: var(--space-3) 0 0; overflow: hidden; color: var(--ink-2); font-size: var(--fs-meta); text-overflow: ellipsis; white-space: nowrap; }
 
-/* Finished lane: a paper tape. Each mark is a finished job (or a fixed number of them);
-   new ones are printed at the left edge, by the workers, and age to the right. */
-
-.tape-figure { margin: 0; }
-.tape { position: relative; height: 196px; overflow: hidden; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); background: var(--tape); }
-.tape canvas { display: block; width: 100%; height: 100%; }
-.tape-key { display: grid; gap: var(--space-1); margin-top: var(--space-1); color: var(--ink-2); font-size: var(--fs-meta); }
-.tape-key .axis { display: flex; justify-content: space-between; }
-.tape-key .key { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); }
-.mark-ok { display: inline-block; width: 10px; height: 3px; background: var(--succeeded); }
-.mark-fail { position: relative; display: inline-block; width: 9px; height: 9px; margin-left: var(--space-2); }
-.mark-fail::before, .mark-fail::after { content: ""; position: absolute; top: 4px; left: -1px; width: 11px; height: 2px; background: var(--stopped); transform: rotate(45deg); }
-.mark-fail::after { transform: rotate(-45deg); }
-#tape-scale { margin-left: auto; }
+/* Finished lane: the rate, a calm line of the last two minutes, and how many need a person. */
+.rate { margin: 0; }
+.rate .figure { margin-bottom: var(--space-2); }
+.spark { display: block; width: 100%; height: 48px; overflow: visible; }
+.spark-base { fill: none; stroke: var(--rule-soft); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.spark-line { fill: none; stroke: var(--succeeded); stroke-width: 1.75; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.spark-key { display: flex; justify-content: space-between; color: var(--ink-2); font-size: var(--fs-meta); }
 
 .outcomes { display: grid; gap: 0; margin: var(--space-4) 0 0; }
 .outcome {
@@ -437,16 +460,6 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
 .outcome.stopped dt::before { background: var(--stopped); }
 .outcome.retrying .count.attention { color: var(--retrying-text); }
 .outcome.stopped .count.attention { color: var(--stopped-text); }
-.outcome.hit { animation: hit 700ms var(--ease-out); }
-@keyframes hit { from { background: color-mix(in srgb, var(--ink) 9%, transparent); } }
-
-/* Flights: a mark that carries a job across a gate, from its queue to a slot, or from a
-   slot to how it finished. */
-.flights { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
-.flight { position: absolute; top: 0; left: 0; width: 5px; height: 14px; margin: -7px 0 0 -2px; border-radius: 1px; background: var(--queued); will-change: transform; }
-.flight.to-ok { width: 10px; height: 3px; margin: -1px 0 0 -5px; background: var(--succeeded); }
-.flight.to-retry { background: transparent; box-shadow: inset 0 0 0 1.5px var(--retrying); }
-.flight.to-stopped { background: var(--stopped); }
 
 /* Below the board */
 
@@ -478,10 +491,13 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
 }
 .tabs .count { margin-left: var(--space-1); font-weight: 400; }
 
-.bulk { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
-.bulk:empty { display: none; }
+.bulk { display: flex; gap: var(--space-2); height: 34px; margin-bottom: var(--space-3); overflow-x: auto; white-space: nowrap; }
+.bulk button { flex: none; }
 
 .table-wrap { position: relative; overflow-x: auto; }
+/* The problems list has a fixed height and scrolls inside, so the page below never moves. */
+.problems .table-wrap { height: 340px; overflow-y: auto; overscroll-behavior: contain; }
+.problems thead th { position: sticky; top: 0; z-index: 1; background: var(--ground); }
 .problems th:first-child, .problems td:first-child { padding-left: 0; }
 .problems td { padding-top: var(--space-2); padding-bottom: var(--space-2); }
 .problems td.mono, td.mono { white-space: nowrap; }
@@ -519,24 +535,26 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
 .state.failed, .state.dead { color: var(--stopped-text); }
 
 .feed { margin: 0; padding: 0; list-style: none; }
+.feed { min-height: calc(10 * 52px); }
 .feed li {
   display: grid;
   grid-template-columns: 6.5em minmax(0, 1fr) auto;
   align-items: baseline;
   gap: var(--space-1) var(--space-3);
+  height: 52px;
   padding: 6px 0;
+  overflow: hidden;
   border-bottom: 1px solid var(--rule-soft);
 }
 .feed li:last-child { border-bottom: 0; }
 .feed li.empty { display: block; padding: var(--space-4) 0; }
-.feed .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.feed .what { min-width: 0; }
+.feed .line { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .feed .task { font: var(--fs-meta) var(--mono); }
 .feed .detail { color: var(--ink-2); font-size: var(--fs-meta); }
-.feed .err { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--stopped-text); font: var(--fs-meta) var(--mono); }
+.feed .err { display: block; overflow: hidden; text-overflow: ellipsis; white-space: pre; color: var(--stopped-text); font: var(--fs-meta) var(--mono); }
 .feed .err.earlier { color: var(--ink-2); }
 .feed .when { color: var(--ink-2); font-size: var(--fs-meta); text-align: right; white-space: nowrap; }
-.fresh { animation: arrive 240ms var(--ease-out); }
-@keyframes arrive { from { opacity: 0; transform: translateY(-4px); } }
 
 .footer {
   display: flex;
@@ -680,11 +698,14 @@ pre.error { color: #8e1a1f; }
   .footer { padding: 0 var(--space-3) var(--space-5); }
   :root { --fs-big: 2rem; }
   .slots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .slot.vacant { height: 10px; }
   .bay { padding: var(--space-2) var(--space-2) var(--space-3); }
-  .tape { height: 120px; }
+  .verdict { height: calc(3 * 1.25 * 1.25rem); font-size: 1.25rem; }
+  .bay-name .host { display: none; }
+  .lane-head { height: auto; min-height: 52px; }
+  .problems .table-wrap { height: 440px; }
   .problems, .lower { margin-top: var(--space-6); }
-  .feed li { grid-template-columns: 6.5em minmax(0, 1fr); }
+  .feed { min-height: calc(10 * 72px); }
+  .feed li { grid-template-columns: 6.5em minmax(0, 1fr); height: 72px; }
   .feed .when { grid-column: 2; text-align: left; }
   .drawer { padding: var(--space-3) var(--space-3) var(--space-5); }
   table:has(td.empty) thead { display: none; }
@@ -692,7 +713,7 @@ pre.error { color: #8e1a1f; }
 }
 
 /* Reduced motion: nothing travels. Colour changes stay, because they carry state; leases
-   and the tape update once per snapshot instead of continuously. */
+   update once per snapshot instead of continuously. */
 @media (prefers-reduced-motion: reduce) {
   .drawer, .drawer[open] {
     transform: none;
@@ -703,9 +724,7 @@ pre.error { color: #8e1a1f; }
   @starting-style {
     .drawer[open] { transform: none; opacity: 0; }
   }
-  .flights { display: none; }
-  .strip.entering, .mark.new, .bay-beat .pulse.beat, .outcome.hit { animation: none; }
+  .strip.entering { animation: none; }
   button, .strip { transition: background-color 150ms ease, border-color 150ms ease; }
   button:active:not(:disabled), .strip:active { transform: none; }
-  @keyframes arrive { from { opacity: 0; } }
 }
