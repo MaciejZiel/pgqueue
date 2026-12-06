@@ -18,7 +18,8 @@
   --rule: #edf0f3;
   --text: #1b1f27;
   --text-2: #5b6475;
-  --accent: #2f5f8a;
+  /* Indigo, so links and focus rings never read as the blue of "running". */
+  --accent: #4a2f9e;
   --accent-text: #ffffff;
 
   --succeeded: #1f9d72;
@@ -61,7 +62,7 @@
     --rule: #1f232b;
     --text: #e3e6ec;
     --text-2: #9aa2b2;
-    --accent: #8fb6dc;
+    --accent: #d4c6ff;
     --accent-text: #0f1116;
 
     --succeeded: #3cc495;
@@ -299,8 +300,9 @@ tbody tr:hover td.empty { background: none; }
 .spark-col { width: 28%; }
 .spark { display: block; width: 100%; min-width: 120px; height: 28px; }
 .spark .base { stroke: var(--rule); stroke-width: 1; vector-effect: non-scaling-stroke; }
-.spark .area { fill: color-mix(in srgb, var(--running) 16%, transparent); }
-.spark .line { fill: none; stroke: var(--running); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+/* Waiting jobs are queued or retrying, so the sparkline uses the neutral "queued" colour. */
+.spark .area { fill: color-mix(in srgb, var(--queued) 18%, transparent); }
+.spark .line { fill: none; stroke: var(--queued); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 
 td.mono { white-space: nowrap; }
 .worker-id { font: 600 var(--fs-meta) var(--mono); }
@@ -336,7 +338,7 @@ tr.lost .worker-id::after { content: " (lost)"; color: var(--failed-text); font-
   transform-origin: left;
   transition: transform 200ms ease-out;
 }
-.meter .fill.lease { background: var(--succeeded); }
+.meter .fill.lease { background: var(--text-2); }
 .meter .fill.lease.low { background: var(--retrying); }
 .meter .label { min-width: 4.5em; color: var(--text-2); font-size: var(--fs-meta); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .lease-col { min-width: 160px; }
@@ -488,8 +490,9 @@ pre.error { color: var(--failed-text); }
 .diagram .t2 { font: 11.5px var(--mono); fill: var(--text-2); }
 .diagram .t3 { font: 600 11.5px var(--sans); fill: var(--accent); }
 .diagram .edge { fill: none; stroke: var(--accent); stroke-width: 1.6; }
-.diagram .edge.dashed { stroke: var(--succeeded); stroke-dasharray: 5 4; }
+.diagram .edge.dashed { stroke: var(--text-2); stroke-dasharray: 5 4; }
 .diagram .arrowhead { fill: var(--accent); }
+.diagram .arrowhead.muted, .diagram .t3.muted { fill: var(--text-2); }
 .notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--space-4) var(--space-6); }
 .notes article { min-width: 0; }
 .notes h3 { margin: 0 0 var(--space-1); font-size: var(--fs-heading); }
