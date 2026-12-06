@@ -195,7 +195,7 @@ finished jobs a snapshot then takes a median of 23 ms instead of 123 ms
 ([`bench/snapshot.py`](../bench/snapshot.py), result in
 [`bench/snapshot-results.json`](../bench/snapshot-results.json)).
 
-The finished-jobs tape and each queue's waiting history (`backlog` in the snapshot) are
+The finished-jobs line and each queue's waiting history (`backlog` in the snapshot) are
 computed from the jobs' own timestamps, so they are complete as soon as the page opens. A
 queue's waiting history counts the jobs that were due and not yet claimed at each second; a
 retried job counts only for its latest wait.
