@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `enqueue(..., max_attempts=0)` used the task's default without a word, and a negative value
   failed on a database constraint. Both raise `ValueError` now.
+- `/api/live` answers 503 with the cause when the database cannot be reached, instead of 500.
 - Job ids outside the bigint range (`/api/jobs/{id}`, `before_id`) now answer 422 instead of 500.
 - Workers no longer log "lost the lease" for a job that finished while its heartbeat was
   in flight.
