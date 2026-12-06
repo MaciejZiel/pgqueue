@@ -103,7 +103,10 @@ class Task[M: BaseModel | None]:
     def load_payload(self, raw: dict[str, Any]) -> BaseModel | None:
         if self.payload_model is None:
             return None
-        return self.payload_model.model_validate(raw)
+        try:
+            return self.payload_model.model_validate(raw)
+        except ValidationError as exc:
+            raise PayloadError(f"stored payload for {self.name!r} is invalid: {exc}") from exc
 
     # -- enqueueing -------------------------------------------------------------------------
 

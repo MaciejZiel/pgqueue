@@ -5,8 +5,6 @@ from __future__ import annotations
 import traceback
 from dataclasses import dataclass
 
-from pydantic import ValidationError
-
 from pgqueue.backoff import RetryPolicy
 from pgqueue.errors import PayloadError, PermanentError, Retry
 from pgqueue.models import Job
@@ -14,8 +12,11 @@ from pgqueue.schema import JobStatus
 
 MAX_ERROR_LENGTH = 8_000
 
-# Errors that a retry cannot possibly fix.
-NON_RETRYABLE: tuple[type[BaseException], ...] = (PermanentError, PayloadError, ValidationError)
+# Errors that a retry cannot possibly fix. A pydantic ValidationError raised by
+# the handler's own code (say, while parsing an upstream response) is not in
+# here: only the job's payload is known to be permanently broken, and that
+# arrives as PayloadError.
+NON_RETRYABLE: tuple[type[BaseException], ...] = (PermanentError, PayloadError)
 
 
 @dataclass(frozen=True, slots=True)

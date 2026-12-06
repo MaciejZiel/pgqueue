@@ -143,6 +143,22 @@ async def test_payload_that_no_longer_validates_fails_permanently(app: PgQueue) 
         await wait_until(all_in(app, "failed", 1))
 
 
+async def test_validation_error_inside_a_handler_is_retried(app: PgQueue) -> None:
+    # A handler that validates an upstream response with pydantic can hit a
+    # transient bad answer; only the job's own payload is a permanent problem.
+    @app.task(max_attempts=3)
+    async def parse_upstream(payload: Item) -> None:
+        Item.model_validate({"n": "upstream sent garbage"})
+
+    job_id = await parse_upstream.enqueue(Item(n=1))
+    async with running(make_worker(app)):
+        await wait_until(all_in(app, "retrying", 1))
+
+    job = await app.get_job(job_id)
+    assert job is not None
+    assert job.attempts == 1
+
+
 async def test_unknown_task_is_retried_for_another_worker(app: PgQueue) -> None:
     job_id = await app.enqueue("not-deployed-here", {}, max_attempts=2)
     async with running(make_worker(app)):
