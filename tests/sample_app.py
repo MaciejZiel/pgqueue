@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 
 from pydantic import BaseModel
 
@@ -22,6 +23,12 @@ class Sleep(BaseModel):
 async def sleep(payload: Sleep) -> float:
     await asyncio.sleep(payload.seconds)
     return payload.seconds
+
+
+@app.task(name="sample.block")
+def block(payload: Sleep) -> None:
+    """A sync handler that ignores everything until its time is up."""
+    time.sleep(payload.seconds)
 
 
 @app.task(name="stress.record")
