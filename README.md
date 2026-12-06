@@ -361,10 +361,10 @@ What happens when…
 | handler raises | `retrying` with backoff, or `dead` after `max_attempts`; traceback kept in `last_error` |
 | handler raises `PermanentError` or the payload no longer validates | `failed` immediately |
 | a pydantic `ValidationError` from the handler's own code (say, parsing an API response) | retried like any other exception |
-| handler exceeds `timeout` | counted as a failed attempt (`TimeoutError`). For a sync handler the failure is recorded once its thread returns, so the retry does not run next to it; its lease stops being extended, so a thread that hangs past the lease is recovered by the reaper |
+| handler exceeds `timeout` | counted as a failed attempt (`TimeoutError`). For a sync handler the failure is recorded once its thread returns, so a retry does not start next to it while the lease lasts. The lease is no longer extended, though: if the thread is still running when it expires, the reaper retries the job (when attempts remain), and that retry can run beside the old thread |
 | task not registered in this worker (rolling deploy) | retried, so a newer worker can take it |
 | SIGTERM | stop claiming, finish in-flight jobs (up to `--shutdown-timeout`), then release unfinished async jobs as `queued` without charging the attempt. Sync handlers keep their lease until their thread returns |
-| second SIGTERM | stop now; a sync handler still running is left to its lease, so the reaper retries it and the attempt counts |
+| second SIGTERM | stop now; a sync handler still running is left to its lease, so the reaper retries it and the attempt counts. The CLI exits without waiting for such threads |
 | SIGKILL / OOM / power loss | leases expire, the reaper re-queues the jobs (attempt charged) |
 | worker loses its DB connection | same as a crash for its in-flight jobs; the worker keeps retrying the claim and recovers |
 | LISTEN connection drops | polling continues; the listener reconnects with backoff and triggers a claim |
@@ -443,7 +443,7 @@ connection pool, and the heartbeat and reaper run on the same loop without locks
 handlers still work: they run on a thread pool sized to the worker's concurrency, so they
 cannot block the loop that keeps their leases alive. When the worker opens the app's connection pool it sizes it to the
 concurrency plus three, unless `PgQueue(pool_max_size=...)` says otherwise; it warns if the pool is
-smaller than the concurrency (for example when it was opened earlier by `async with app:`). The
+smaller than that (for example when it was opened earlier by `async with app:`). The
 heartbeat has a connection of its own, so handlers that hold connections cannot starve it.
 CPU-bound work scales by running more worker processes, which is free because workers coordinate
 only through the database.

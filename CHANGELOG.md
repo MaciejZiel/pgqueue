@@ -61,10 +61,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the job to its lease. After a task timeout the lease is no longer extended, so a thread that
   hangs does not keep its job `running` forever.
 - A worker that fails during startup closes its heartbeat connection.
+- Shutdown no longer cancels a job whose handler has returned while its result is being saved;
+  before, the reaper ran such a job a second time.
+- A second SIGTERM ends `pgqueue worker` even while a sync handler is still running (the
+  interpreter used to wait for the thread).
 - The heartbeat has its own database connection and extends leases before updating the worker
   registry, so handlers holding every pooled connection can no longer make leases expire.
 - The worker sizes its connection pool for its concurrency (`concurrency + 3`) and warns when the
-  pool is smaller than the concurrency (an explicit `pool_max_size`, or a pool opened earlier).
+  pool is smaller than that (an explicit `pool_max_size`, or a pool opened earlier).
 
 ### Changed
 

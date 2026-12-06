@@ -462,10 +462,66 @@ async def test_worker_warns_when_an_open_pool_is_smaller_than_its_concurrency(
     clean_db: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     # connect() does nothing once the pool exists, so a worker started after
-    # "async with app:" cannot resize it. It should at least say so.
-    async with PgQueue(clean_db) as app, running(make_worker(app, concurrency=32)):
+    # "async with app:" cannot resize it. It should at least say so. The default
+    # pool of 10 is one short of what concurrency 8 plus the headroom needs.
+    async with PgQueue(clean_db) as app, running(make_worker(app, concurrency=8)):
         await asyncio.sleep(0.1)
-    assert "below concurrency=32" in caplog.text
+    assert "max_size=10" in caplog.text
+    assert "concurrency=8" in caplog.text
+
+
+async def test_shutdown_stops_waiting_for_a_thread_that_times_out_meanwhile(
+    app: PgQueue,
+) -> None:
+    # The thread passes its task timeout while shutdown waits for it. From then on
+    # its lease is not extended and the reaper may hand the job to another worker,
+    # so there is nothing left to wait for.
+    gate = threading.Event()
+
+    @app.task(timeout=0.5, max_attempts=3)
+    def hangs(payload: Item) -> None:
+        gate.wait(10)
+
+    await hangs.enqueue(Item(n=1))
+    worker = make_worker(app, shutdown_timeout=0.2, lease_seconds=0.6, reap_interval=0.1)
+    task = asyncio.create_task(worker.run())
+    try:
+        await wait_until(all_in(app, "running", 1))
+        worker.stop()
+        await asyncio.wait_for(task, 3)
+    finally:
+        gate.set()
+
+
+async def test_shutdown_does_not_cancel_a_job_while_its_result_is_saved(
+    app: PgQueue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The handler has already returned; cancelling the write of its result would
+    # leave the job to the reaper, which would run it a second time.
+    saving = asyncio.Event()
+    complete = app.store.complete
+
+    async def slow_complete(*args: Any, **kwargs: Any) -> bool:
+        saving.set()
+        await asyncio.sleep(0.5)
+        return await complete(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "complete", slow_complete)
+
+    @app.task()
+    def quick(payload: Item) -> None:
+        return None
+
+    job_id = await quick.enqueue(Item(n=1))
+    worker = make_worker(app, shutdown_timeout=0.1)
+    task = asyncio.create_task(worker.run())
+    await asyncio.wait_for(saving.wait(), 5)
+    worker.stop()
+    await asyncio.wait_for(task, 5)
+
+    job = await app.get_job(job_id)
+    assert job is not None
+    assert job.status is JobStatus.SUCCEEDED
 
 
 def test_worker_validates_arguments() -> None:
