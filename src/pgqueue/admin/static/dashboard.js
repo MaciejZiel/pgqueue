@@ -16,6 +16,8 @@
     last: null,
     ticks: 0,
     problemCount: null,
+    problemsAt: -PROBLEMS_EVERY, // tick of the last problems refresh; the first snapshot loads it
+    problemsRequest: 0, // only the latest problems response is drawn
     levels: new Map(), // meter key -> level shown last, so a re-rendered bar moves from there
     seenFeed: new Set(),
     firstFeed: true,
@@ -365,14 +367,17 @@
   }
 
   async function renderProblems(now) {
+    const request = ++state.problemsRequest;
     const panel = $("problems-panel");
     panel.setAttribute("aria-busy", "true");
     let page;
     try {
       page = await api(`api/jobs?status=${state.problemStatus}&limit=15`);
     } finally {
-      panel.removeAttribute("aria-busy");
+      if (request === state.problemsRequest) panel.removeAttribute("aria-busy");
     }
+    // A slower, older response (or one for the tab that was selected before) is dropped.
+    if (request !== state.problemsRequest) return;
     const rows = page.jobs.map((job) =>
       el("tr", {},
         el("td", { class: "num" }, jobLink(job.id)),
@@ -451,12 +456,16 @@
     renderPeriodic(data);
     renderTabs(data);
     settleMeters();
-    // Refresh the problems list now and then, and at once when its count changes.
+    // Refresh the problems list every few snapshots, and sooner when its count changes,
+    // but at most every other snapshot: each refresh is a query of this tab's own.
     const count = data.totals[state.problemStatus] || 0;
-    if (state.ticks++ % PROBLEMS_EVERY === 0 || count !== state.problemCount) {
+    const since = state.ticks - state.problemsAt;
+    if (since >= PROBLEMS_EVERY || (count !== state.problemCount && since >= 2)) {
       state.problemCount = count;
+      state.problemsAt = state.ticks;
       renderProblems(new Date(data.now)).catch(() => {});
     }
+    state.ticks++;
   }
 
   const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -503,19 +512,18 @@
   }
 
   // A stream can stay open while the server has nothing to send (the database is down, say).
-  // After STALE_MS without a snapshot, ask api/live directly: it either answers, and the stream
-  // is restarted, or says what is wrong.
+  // After STALE_MS without a snapshot, ask api/live once: it either answers, which also shows
+  // the figures, or says what is wrong. The stream is left alone; it resumes by itself.
   async function watchdog() {
     if (state.paused || document.hidden || state.checking) return;
     if (Date.now() - Math.max(state.lastAt ?? 0, state.since) < STALE_MS) return;
     state.checking = true;
+    state.since = Date.now(); // the next check waits another STALE_MS
     try {
       const data = await api("api/live");
-      receive(data, "polling");
-      if (state.source) connect();
+      if (!state.paused && !document.hidden) receive(data, "polling");
     } catch (error) {
-      connectionLost(`disconnected (${error.message})`);
-      state.since = Date.now();
+      if (!state.paused && !document.hidden) connectionLost(`disconnected (${error.message})`);
     } finally {
       state.checking = false;
     }
