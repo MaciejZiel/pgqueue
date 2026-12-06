@@ -105,7 +105,7 @@
     ));
   }
 
-  const jobLink = (id) => el("button", { type: "button", class: "link", "data-focus-key": `job-${id}`, onclick: () => openJob(id) }, `#${id}`);
+  const jobLink = (id) => el("button", { type: "button", class: "link", "data-focus-key": `job-${id}`, onclick: (event) => openJob(id, event.currentTarget) }, `#${id}`);
 
   function meter(level, label, fillClass = "") {
     return el("div", { class: "meter" },
@@ -388,8 +388,9 @@
     }
   }
 
-  async function openJob(id) {
-    state.drawerReturn = document.activeElement?.closest("section");
+  async function openJob(id, opener) {
+    // The clicked button, not document.activeElement: Safari does not focus buttons on click.
+    state.drawerReturn = opener.closest("section");
     let job;
     try { job = await api(`api/jobs/${id}`); } catch (error) { toast(error.message); return; }
     $("drawer-title").replaceChildren(`Job #${job.id} `, el("span", { class: `pill ${job.status}` }, job.status));
@@ -511,7 +512,9 @@
   drawer.addEventListener("close", () => {
     // The row that opened the drawer has probably been re-rendered since: find its successor,
     // or, if the job has left that table, go back to the table's heading.
-    const button = document.querySelector(`[data-focus-key="job-${state.drawerJob}"]`);
+    // The same job can be listed in two tables; prefer the one it was opened from.
+    const selector = `[data-focus-key="job-${state.drawerJob}"]`;
+    const button = state.drawerReturn?.querySelector(selector) ?? document.querySelector(selector);
     const heading = state.drawerReturn?.querySelector("h2");
     if (button) button.focus();
     else if (heading) { heading.tabIndex = -1; heading.focus(); }
