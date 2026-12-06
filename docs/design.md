@@ -191,7 +191,7 @@ are.
 Counting jobs per status is a `GROUP BY` over the table, and finished jobs are almost all of
 it. The live view counts them in full once a minute and in between adds the jobs that
 finished since, which the `(status, finished_at)` index finds. On a table of a million
-finished jobs a snapshot then takes a median of 19 ms instead of 111 ms
+finished jobs a snapshot then takes a median of 23 ms instead of 123 ms
 ([`bench/snapshot.py`](../bench/snapshot.py), result in
 [`bench/snapshot-results.json`](../bench/snapshot-results.json)).
 

@@ -154,4 +154,6 @@ class Snapshot(BaseModel):
     running: list[RunningJob]
     periodic: list[PeriodicOut]
     stats: LiveStats
+    backlog: dict[str, list[int]]
+    """Per queue: jobs due and not yet claimed, one sample per second over the window."""
     feed: list[FeedItem]

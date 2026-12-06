@@ -314,3 +314,26 @@ async def test_read_only_app_exposes_only_safe_methods(read_only: FastAPI) -> No
         for method in ("POST", "PUT", "PATCH", "DELETE"):
             response = await client.request(method, concrete, headers=ACTION)
             assert response.status in (404, 405), (method, concrete, response.status)
+
+
+async def test_live_snapshot_has_each_queues_backlog_history(app: PgQueue, admin: FastAPI) -> None:
+    await app.pool.execute(
+        """
+        INSERT INTO pgqueue_jobs (queue, task, status, run_at, started_at, finished_at, attempts)
+        VALUES
+          ('mail', 't', 'succeeded', now() - interval '60 s', now() - interval '30 s',
+           now() - interval '29 s', 1),
+          ('mail', 't', 'queued', now() - interval '10.5 s', NULL, NULL, 0),
+          ('mail', 't', 'queued', now() + interval '1 hour', NULL, NULL, 0)
+        """
+    )
+
+    history = (await Client(admin).get("/api/live")).json()["backlog"]["mail"]
+
+    # One sample per second for the last two minutes, the newest last. A job counts while it
+    # is due and not yet claimed.
+    assert len(history) == 120
+    assert history[0] == 0
+    assert history[-45] == 1  # the finished job waited from -60 s until it was claimed at -30 s
+    assert history[-20] == 0
+    assert history[-1] == 1  # the job due 10 s ago; the one due in an hour does not count

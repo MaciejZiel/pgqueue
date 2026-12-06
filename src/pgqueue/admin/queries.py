@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from collections.abc import Sequence
 from datetime import datetime, timedelta
+from itertools import accumulate
 
 from sqlalchemy import ColumnElement, and_, case, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -318,6 +319,56 @@ async def live_stats(conn: AsyncConnection, *, now: datetime, window: int = 120)
     )
 
 
+# Due-and-unclaimed changes per queue and second. A job waits from run_at until it is
+# claimed (started_at); queued and retrying jobs have no claim yet. Each branch of
+# `candidates` uses one of the table's indexes. Only a job's latest wait is known, and a
+# reaped job (run_at after its last start) is left out. A change counts from the first
+# sample at or after it.
+_BACKLOG = text(
+    """
+    WITH candidates AS (
+        SELECT queue, run_at, NULL::timestamptz AS claimed_at FROM pgqueue_jobs
+        WHERE status IN ('queued', 'retrying') AND run_at <= :end
+        UNION ALL
+        SELECT queue, run_at, started_at FROM pgqueue_jobs
+        WHERE status = 'running' AND started_at >= run_at
+        UNION ALL
+        SELECT queue, run_at, started_at FROM pgqueue_jobs
+        WHERE status IN ('succeeded', 'failed', 'dead') AND finished_at >= :start
+          AND started_at >= run_at
+    ),
+    changes AS (
+        SELECT queue, 0 AS i, 1 AS delta FROM candidates
+        WHERE run_at <= :start AND (claimed_at IS NULL OR claimed_at > :start)
+        UNION ALL
+        SELECT queue, ceil(date_part('epoch', run_at - :start))::int, 1 FROM candidates
+        WHERE run_at > :start
+        UNION ALL
+        SELECT queue, ceil(date_part('epoch', claimed_at - :start))::int, -1 FROM candidates
+        WHERE claimed_at > :start
+    )
+    SELECT queue, i, sum(delta)::int AS delta FROM changes WHERE i < :samples GROUP BY queue, i
+    """
+)
+
+
+async def backlog_history(
+    conn: AsyncConnection, *, now: datetime, window: int = 120
+) -> dict[str, list[int]]:
+    """Jobs that were due and not yet claimed, per queue, one sample per second.
+
+    Like the throughput series this comes from the jobs' own timestamps, so a dashboard
+    that was just opened shows the whole window.
+    """
+    start = now.replace(microsecond=0) - timedelta(seconds=window - 1)
+    deltas: dict[str, list[int]] = {}
+    for queue, i, delta in await conn.execute(
+        _BACKLOG, {"start": start, "end": now, "samples": window}
+    ):
+        deltas.setdefault(queue, [0] * window)[i] += delta
+    return {queue: list(accumulate(values)) for queue, values in deltas.items()}
+
+
 async def running_jobs(conn: AsyncConnection, *, limit: int = 40) -> list[RunningJob]:
     """Jobs currently holding a lease, most recently started first."""
     rows = await conn.execute(
@@ -401,5 +452,6 @@ async def snapshot(
         running=await running_jobs(conn),
         periodic=await list_periodic(conn),
         stats=await live_stats(conn, now=now),
+        backlog=await backlog_history(conn, now=now),
         feed=await recent_activity(conn),
     )
