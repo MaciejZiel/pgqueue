@@ -200,7 +200,8 @@ they are complete as soon as the page opens. A queue's waiting history counts th
 were due and not yet claimed at each second; a retried job counts only for its latest wait.
 
 `create_app(dsn, read_only=True)` (or `PGQUEUE_ADMIN_READ_ONLY=1`) leaves out the requeue
-endpoints and hides the buttons. With a `dsn` whose role can only `SELECT`, that is a
-dashboard people outside the on-call rota can look at. Authentication is optional HTTP basic
+endpoints and hides the buttons. With a `dsn` whose role can only `SELECT`, nobody can change
+jobs from it. It still shows payloads and full error text, so give access to it as you would to
+the logs. Authentication is optional HTTP basic
 auth (`PGQUEUE_ADMIN_USERNAME`, `PGQUEUE_ADMIN_PASSWORD`); state-changing requests also need
 an `X-PgQueue-Action` header, which a cross-site form cannot send.
