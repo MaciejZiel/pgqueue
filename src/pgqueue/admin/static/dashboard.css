@@ -271,7 +271,8 @@ main {
 
 /* -- tables ------------------------------------------------------------------------------------ */
 
-.table-wrap { overflow-x: auto; }
+/* position: relative keeps absolutely positioned labels (.visually-hidden) inside the scroll box. */
+.table-wrap { position: relative; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
 th {
   padding: 6px var(--space-2);
