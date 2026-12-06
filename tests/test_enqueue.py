@@ -110,7 +110,15 @@ async def test_task_without_payload(app: PgQueue) -> None:
     assert job is not None
     assert job.payload == {}
     with pytest.raises(PayloadError):
-        await tick.enqueue({"unexpected": True})
+        await tick.enqueue({"unexpected": True})  # type: ignore[arg-type]
+
+
+async def test_a_task_with_a_payload_model_needs_a_payload(app: PgQueue) -> None:
+    @app.task()
+    async def send(payload: Email) -> None: ...
+
+    with pytest.raises(PayloadError):
+        await send.enqueue()  # type: ignore[call-arg]
 
 
 @pytest.mark.parametrize("max_attempts", [0, -1])

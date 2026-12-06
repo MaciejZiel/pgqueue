@@ -90,8 +90,6 @@ class Task[M: BaseModel | None]:
         """Call the handler directly, bypassing the queue (handy in unit tests)."""
         return self.fn(*args, **kwargs)
 
-    # -- payloads ---------------------------------------------------------------------------
-
     def dump_payload(self, payload: M | dict[str, Any] | None) -> dict[str, Any]:
         if self.payload_model is None:
             if payload is not None:
@@ -117,11 +115,36 @@ class Task[M: BaseModel | None]:
         except ValidationError as exc:
             raise PayloadError(f"stored payload for {self.name!r} is invalid: {exc}") from exc
 
-    # -- enqueueing -------------------------------------------------------------------------
+    @overload
+    async def enqueue(
+        self: Task[None],
+        payload: None = None,
+        *,
+        queue: str | None = None,
+        priority: int | None = None,
+        max_attempts: int | None = None,
+        idempotency_key: str | None = None,
+        delay: float | timedelta | None = None,
+        run_at: datetime | None = None,
+        connection: asyncpg.Connection | None = None,
+    ) -> int: ...
+    @overload
+    async def enqueue[N: BaseModel](
+        self: Task[N],
+        payload: N | dict[str, Any],
+        *,
+        queue: str | None = None,
+        priority: int | None = None,
+        max_attempts: int | None = None,
+        idempotency_key: str | None = None,
+        delay: float | timedelta | None = None,
+        run_at: datetime | None = None,
+        connection: asyncpg.Connection | None = None,
+    ) -> int: ...
 
     async def enqueue(
         self,
-        payload: M | dict[str, Any] | None = None,
+        payload: Any = None,
         *,
         queue: str | None = None,
         priority: int | None = None,
@@ -133,6 +156,8 @@ class Task[M: BaseModel | None]:
     ) -> int:
         """Add one job for this task and return its id.
 
+        A task with a payload model takes an instance of that model or a dict
+        that validates against it; a task without one takes no payload.
         ``delay`` (seconds or a timedelta) or ``run_at`` (an aware datetime)
         schedule the job for later; until then it is invisible to workers.
 
@@ -242,11 +267,18 @@ class _TaskDecorator:
 class PgQueue:
     """A queue application: the task registry plus a connection pool.
 
-    >>> app = PgQueue("postgresql://localhost/app")
-    >>> @app.task(queue="emails", max_attempts=8)
-    ... async def send_welcome(payload: Welcome) -> None: ...
-    >>> async with app:
-    ...     await send_welcome.enqueue(Welcome(user_id=42))
+    ::
+
+        class Welcome(BaseModel):
+            user_id: int
+
+        app = PgQueue("postgresql://localhost/app")
+
+        @app.task(queue="emails", max_attempts=8)
+        async def send_welcome(payload: Welcome) -> None: ...
+
+        async with app:
+            await send_welcome.enqueue(Welcome(user_id=42))
     """
 
     def __init__(
@@ -259,8 +291,6 @@ class PgQueue:
         self.schedules: dict[str, PeriodicSchedule] = {}
         self._pool: JobPool | None = None
         self._store: JobStore | None = None
-
-    # -- lifecycle --------------------------------------------------------------------------
 
     async def connect(self, *, pool_size: int | None = None) -> None:
         """Open the connection pool (a no-op if it is open).
@@ -301,8 +331,6 @@ class PgQueue:
         if self._store is None:
             raise PgQueueError("PgQueue is not connected; call `await app.connect()` first")
         return self._store
-
-    # -- registry ---------------------------------------------------------------------------
 
     def task(
         self,
@@ -375,8 +403,6 @@ class PgQueue:
             return self.tasks[name]
         except KeyError:
             raise UnknownTaskError(name) from None
-
-    # -- untyped API ------------------------------------------------------------------------
 
     async def enqueue(
         self,
