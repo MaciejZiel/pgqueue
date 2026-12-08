@@ -17,12 +17,11 @@ from datetime import datetime
 from typing import Any
 
 import asyncpg
-from asyncpg import Pool as JobPool
 
 from pgqueue.models import Job
 from pgqueue.schema import JobStatus
 
-__all__ = ["JobPool", "JobStore", "create_pool", "init_connection"]
+__all__ = ["JobStore", "create_pool", "init_connection"]
 
 
 async def init_connection(conn: asyncpg.Connection) -> None:
@@ -33,8 +32,8 @@ async def init_connection(conn: asyncpg.Connection) -> None:
         )
 
 
-async def create_pool(dsn: str, *, min_size: int = 1, max_size: int = 10) -> JobPool:
-    pool: JobPool = await asyncpg.create_pool(
+async def create_pool(dsn: str, *, min_size: int = 1, max_size: int = 10) -> asyncpg.Pool:
+    pool: asyncpg.Pool = await asyncpg.create_pool(
         dsn, min_size=min_size, max_size=max_size, init=init_connection
     )
     return pool
@@ -175,7 +174,7 @@ RETURNING j.id, j.status::text AS status, j.locked_by
 class JobStore:
     """Thin, stateless wrapper around the queue's SQL statements."""
 
-    def __init__(self, pool: JobPool) -> None:
+    def __init__(self, pool: asyncpg.Pool) -> None:
         self.pool = pool
 
     async def insert(
@@ -235,22 +234,14 @@ class JobStore:
         run_at: datetime | None,
         max_attempts: int,
         delay: float = 0.0,
+        connection: asyncpg.Connection | None = None,
     ) -> list[int]:
         """Insert many jobs in one statement; return the ids that were created."""
         keys = list(idempotency_keys) if idempotency_keys is not None else [None] * len(payloads)
         if len(keys) != len(payloads):
             raise ValueError("idempotency_keys must be as long as payloads")
-        rows = await self.pool.fetch(
-            _INSERT_MANY,
-            queue,
-            task,
-            priority,
-            run_at,
-            max_attempts,
-            list(payloads),
-            keys,
-            delay,
-        )
+        args = (queue, task, priority, run_at, max_attempts, list(payloads), keys, delay)
+        rows = await (connection or self.pool).fetch(_INSERT_MANY, *args)
         return [row["id"] for row in rows]
 
     async def claim(
@@ -267,8 +258,8 @@ class JobStore:
 
     async def complete(self, job: Job, worker_id: str, result: Any = None) -> bool:
         """Mark a claimed job as succeeded. ``False`` means the lease was lost."""
-        status = await self.pool.execute(_COMPLETE, job.id, worker_id, job.attempts, result)
-        return bool(status == "UPDATE 1")
+        status: str = await self.pool.execute(_COMPLETE, job.id, worker_id, job.attempts, result)
+        return status == "UPDATE 1"
 
     async def fail(
         self,
@@ -282,15 +273,15 @@ class JobStore:
         """Record a failed attempt. ``False`` means the lease was lost."""
         if status not in (JobStatus.RETRYING, JobStatus.FAILED, JobStatus.DEAD):
             raise ValueError(f"not a failure status: {status}")
-        result = await self.pool.execute(
+        result: str = await self.pool.execute(
             _FAIL, job.id, worker_id, job.attempts, status.value, retry_in, error
         )
-        return bool(result == "UPDATE 1")
+        return result == "UPDATE 1"
 
     async def release(self, job: Job, worker_id: str) -> bool:
         """Put a claimed job back in the queue without counting the attempt."""
-        result = await self.pool.execute(_RELEASE, job.id, worker_id, job.attempts)
-        return bool(result == "UPDATE 1")
+        result: str = await self.pool.execute(_RELEASE, job.id, worker_id, job.attempts)
+        return result == "UPDATE 1"
 
     async def heartbeat(
         self, job_ids: Sequence[int], worker_id: str, *, lease_seconds: float
@@ -305,8 +296,6 @@ class JobStore:
         """Recover jobs whose lease expired; return ``(id, new status, old owner)``."""
         rows = await self.pool.fetch(_REAP, limit)
         return [(row["id"], JobStatus(row["status"]), row["locked_by"]) for row in rows]
-
-    # -- worker registry ------------------------------------------------------------------
 
     async def register_worker(
         self, worker_id: str, *, queues: Sequence[str], concurrency: int, lease_seconds: float

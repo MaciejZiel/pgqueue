@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import AsyncIterator
 
 import pytest
@@ -7,7 +8,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from pydantic import BaseModel
 
-from pgqueue import JobStatus, PgQueue
+from pgqueue import JobStatus, PgQueue, __version__
 from pgqueue.admin import create_app
 
 from .asgi import Client
@@ -155,9 +156,52 @@ async def test_dashboard_page_and_assets_are_served(client: Client) -> None:
     assert "pgqueue" in page.text
     assert "static/dashboard.js" in page.text
 
+    # Until the first snapshot arrives the page knows nothing about jobs or workers, so it must not
+    # claim there are none: if the API is down, "No worker has checked in" would be a lie.
+    assert "No worker has checked in" not in page.text
+    assert "No jobs yet" not in page.text
+    assert "Loading…" in page.text
+
+    # One h1, controls that are not a navigation landmark, the board (queues, workers, how jobs
+    # finished) first with the problems right under it, and the latency definitions visible
+    # rather than hidden in tooltips.
+    assert page.text.count("<h1") == 1
+    assert "<nav" not in page.text
+    assert page.text.index('id="h-queues"') < page.text.index('id="h-workers"')
+    assert page.text.index('id="h-workers"') < page.text.index('id="h-finished"')
+    assert page.text.index('id="h-finished"') < page.text.index('id="h-problems"')
+    assert "due to claimed" in page.text
+    assert "in the handler" in page.text
+
+    # The fonts come from the admin itself: no request leaves for a font service.
+    assert "fonts.googleapis" not in page.text
+    for name in (
+        "saira-latin",
+        "atkinson-hyperlegible-next-latin",
+        "atkinson-hyperlegible-mono-latin",
+    ):
+        font = await client.get(f"/static/fonts/{name}.woff2")
+        assert font.status == 200, name
+        assert font.body[:4] == b"wOF2"
+
     script = await client.get("/static/dashboard.js")
     assert script.status == 200
     assert "X-PgQueue-Action" in script.text  # the dashboard sends the CSRF header
+    # Live updates must never move the page: focus is restored without scrolling, and
+    # nothing scrolls an element into view on its own.
+    assert "preventScroll: true" in script.text
+    assert "scrollIntoView" not in script.text
+
+
+async def test_stylesheet_and_script_urls_change_with_their_content(client: Client) -> None:
+    # A browser that cached the last dashboard must fetch the new files after an upgrade, even
+    # when the package version did not change: the query string is a hash of the content.
+    page = await client.get("/")
+    for name in ("dashboard.css", "dashboard.js"):
+        served = await client.get(f"/static/{name}")
+        digest = hashlib.sha256(served.body).hexdigest()[:12]
+        assert f"static/{name}?v={digest}" in page.text, name
+    assert f"?v={__version__}" not in page.text
 
 
 async def test_icons_are_served_with_image_types(client: Client) -> None:

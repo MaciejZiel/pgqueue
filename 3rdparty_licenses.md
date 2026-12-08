@@ -16,6 +16,9 @@ license is listed separately below.
 | https://pypi.org/project/uvicorn/ | uvicorn | BSD-3-Clause | https://github.com/Kludex/uvicorn/blob/main/LICENSE.md |
 | https://pypi.org/project/Jinja2/ | Jinja2 | BSD-3-Clause | https://github.com/pallets/jinja/blob/main/LICENSE.txt |
 | https://pypi.org/project/prometheus-client/ | prometheus-client | Apache-2.0 AND BSD-2-Clause | https://github.com/prometheus/client_python/blob/master/LICENSE |
+| https://github.com/Omnibus-Type/Saira | Saira (font, served by the admin) | OFL-1.1 | https://github.com/google/fonts/blob/main/ofl/saira/OFL.txt |
+| https://github.com/googlefonts/atkinson-hyperlegible-next | Atkinson Hyperlegible Next (font, served by the admin) | OFL-1.1 | https://github.com/google/fonts/blob/main/ofl/atkinsonhyperlegiblenext/OFL.txt |
+| https://github.com/googlefonts/atkinson-hyperlegible-next-mono | Atkinson Hyperlegible Mono (font, served by the admin) | OFL-1.1 | https://github.com/google/fonts/blob/main/ofl/atkinsonhyperlegiblemono/OFL.txt |
 | https://pypi.org/project/pytest/ | pytest | MIT | https://github.com/pytest-dev/pytest/blob/main/LICENSE |
 | https://pypi.org/project/pytest-asyncio/ | pytest-asyncio | Apache-2.0 | https://github.com/pytest-dev/pytest-asyncio/blob/main/LICENSE |
 | https://pypi.org/project/ruff/ | ruff | MIT | https://github.com/astral-sh/ruff/blob/main/LICENSE |
@@ -58,8 +61,5 @@ the package nor in the demo image).
 
 ## Notes
 
-- The PostgreSQL driver is asyncpg; psycopg (LGPL-3.0) is deliberately not used.
-- Transitive dependencies were reviewed as well. Two are MPL-2.0 and stay out of
-  anything pgqueue ships: `certifi` (pulled in by httpx, which is therefore not used --
-  the admin tests use a small built-in ASGI client) and `pathspec`, a dependency of the
-  mypy type checker used only in development and CI, never distributed with pgqueue.
+- Transitive dependencies were reviewed as well. `pathspec` (MPL-2.0) comes in through
+  mypy and is used only in development and CI.

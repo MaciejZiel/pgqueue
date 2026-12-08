@@ -48,21 +48,17 @@ async def demo_app(clean_db: str) -> AsyncIterator[PgQueue]:
     await tasks.app.close()
 
 
-# -- settings ---------------------------------------------------------------------------------
-
-
 def test_settings_defaults_and_overrides() -> None:
     env = {
         "PGQUEUE_DSN": "postgresql://x/y",
         "DEMO_PORT": "9000",
-        "DEMO_ROOT_PATH": "/queue/",
         "DEMO_RATE": "2.5",
         "DEMO_CRASH_EVERY": "0",
     }
 
     settings = Settings.from_env(env)
 
-    assert (settings.port, settings.root_path, settings.rate) == (9000, "/queue", 2.5)
+    assert (settings.port, settings.rate) == (9000, 2.5)
     assert settings.crash_every == 0
     assert settings.workers == 3
     assert settings.host == "127.0.0.1"
@@ -72,9 +68,6 @@ def test_settings_defaults_and_overrides() -> None:
 def test_settings_require_a_database() -> None:
     with pytest.raises(SystemExit):
         Settings.from_env({})
-
-
-# -- tasks ------------------------------------------------------------------------------------
 
 
 async def test_charge_outcomes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,9 +100,6 @@ def test_all_queues_are_declared() -> None:
         "reports.minutely",
         "reports.digest",
     }
-
-
-# -- generator --------------------------------------------------------------------------------
 
 
 def test_generator_pacing_carries_fractions(settings: Settings) -> None:
@@ -208,9 +198,6 @@ async def _succeeded_at_least(app: PgQueue, n: int) -> bool:
     )
 
 
-# -- retention --------------------------------------------------------------------------------
-
-
 async def test_sweep_deletes_old_and_excess_finished_jobs_only(demo_app: PgQueue) -> None:
     pool = demo_app.pool
     await pool.execute(
@@ -276,9 +263,6 @@ async def test_the_cap_never_deletes_a_job_that_is_being_requeued(demo_app: PgQu
     )
 
 
-# -- supervisor -------------------------------------------------------------------------------
-
-
 def test_worker_command_uses_the_demo_app_and_a_short_lease(settings: Settings) -> None:
     command = worker_command(settings)
 
@@ -313,24 +297,18 @@ def test_the_supervisor_never_kills_the_last_worker(settings: Settings) -> None:
     assert supervisor.kills == 1
 
 
-# -- server -----------------------------------------------------------------------------------
-
-
-async def test_the_public_app_is_read_only_and_explains_itself(
-    demo_app: PgQueue, settings: Settings
-) -> None:
-    app = build_app(replace(settings, banner="Public demo"), background=False)
+async def test_the_demo_serves_the_full_admin(demo_app: PgQueue, settings: Settings) -> None:
+    job_id = await demo_app.enqueue("billing.charge", {"invoice_id": 1, "amount_cents": 100})
+    await demo_app.pool.execute("UPDATE pgqueue_jobs SET status = 'dead' WHERE id = $1", job_id)
+    app = build_app(settings, background=False)
     client = Client(app)
     async with app.router.lifespan_context(app):
         page = await client.get("/")
         live = await client.get("/api/live")
-        requeue = await client.post("/api/jobs/1/requeue", headers={"X-PgQueue-Action": "1"})
-        bulk = await client.post("/api/queues/billing/requeue", {"status": "dead"})
+        requeue = await client.post(
+            f"/api/jobs/{job_id}/requeue", headers={"X-PgQueue-Action": "1"}
+        )
 
     assert page.status == 200
-    assert "Public demo" in page.text
-    assert live.json()["read_only"] is True
-    assert requeue.status in (404, 405)
-    assert bulk.status in (403, 404, 405)
-    routes = {getattr(route, "path", "") for route in app.routes}
-    assert not any("requeue" in path for path in routes)
+    assert live.json()["read_only"] is False
+    assert requeue.status == 200

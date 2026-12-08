@@ -10,5 +10,4 @@ build/
 .coverage
 htmlcov/
 .env
-.playwright-cli/
 bench/results-quick.json

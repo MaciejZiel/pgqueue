@@ -15,7 +15,6 @@ COPY pyproject.toml uv.lock README.md LICENSE ./
 RUN uv sync --locked --no-dev --extra admin --no-install-project
 
 COPY src ./src
-COPY examples ./examples
 COPY demo ./demo
 RUN uv sync --locked --no-dev --extra admin
 

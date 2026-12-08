@@ -1,4 +1,4 @@
-"""The public, read-only demo application."""
+"""The demo application: the library's admin plus a workload that keeps it busy."""
 
 from __future__ import annotations
 
@@ -20,18 +20,12 @@ log = logging.getLogger("demo.server")
 
 
 def build_app(settings: Settings, *, background: bool = True) -> FastAPI:
-    """The library's admin, forced read-only, plus the workload that keeps it interesting.
+    """The library's admin plus the workload, workers and retention.
 
     With ``background=False`` only the dashboard is served (used by tests and when the
     workload runs elsewhere).
     """
-    app = create_app(
-        settings.dsn,
-        read_only=True,
-        public=True,
-        banner=settings.banner,
-        read_only_dsn=settings.read_only_dsn,
-    )
+    app = create_app(settings.dsn)
     inner = app.router.lifespan_context
 
     @asynccontextmanager

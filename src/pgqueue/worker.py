@@ -38,8 +38,13 @@ from pgqueue.notify import Listener
 from pgqueue.outcomes import decide_failure, format_error
 from pgqueue.periodic import PeriodicScheduler
 from pgqueue.schema import NOTIFY_CHANNEL, JobStatus
+from pgqueue.store import JobStore, create_pool
 
 log = logging.getLogger("pgqueue.worker")
+
+# Connections on top of one per job slot: the claim loop, the reaper and the
+# periodic scheduler. Used when the app does not set pool_max_size itself.
+POOL_HEADROOM = 3
 
 
 def default_worker_id() -> str:
@@ -78,8 +83,7 @@ class Worker:
         self.lease_seconds = lease_seconds
         self.shutdown_timeout = shutdown_timeout
         self.id = worker_id or default_worker_id()
-        # Three heartbeats per lease: one can be lost or late without the
-        # lease expiring under a healthy worker.
+        # Three heartbeats per lease, so one lost or late heartbeat does not expire it.
         self.heartbeat_interval = heartbeat_interval or lease_seconds / 3
         self.reap_interval = reap_interval or lease_seconds / 2
         self.periodic_interval = periodic_interval
@@ -93,15 +97,21 @@ class Worker:
         self.processed = 0
         self.failed = 0
         self._running: dict[asyncio.Task[None], Job] = {}
+        # Sync handlers whose thread has not returned, keyed by task rather than job id:
+        # a job whose lease lapsed can be claimed again while the old thread still runs.
+        self._threads: dict[asyncio.Task[Any], asyncio.Future[Any]] = {}
+        self._overdue: set[asyncio.Task[Any]] = set()  # sync jobs past their timeout
+        self._finishing: set[asyncio.Task[Any]] = set()  # outcome being written
+        self.abandoned_threads = 0  # sync handlers left running by a forced stop
         self._wakeup = asyncio.Event()
         self._stopping = asyncio.Event()
         self._executor: ThreadPoolExecutor | None = None
+        # A separate pool, so handlers holding every app connection cannot starve it.
+        self._heartbeat_pool: asyncpg.Pool | None = None
+        self._heartbeat_store: JobStore | None = None
         self._background: list[asyncio.Task[None]] = []
-        # Called as hook(job, outcome, seconds) after every attempt; outcome is
-        # succeeded, retrying, failed, dead or released. Used for metrics.
+        # hook(job, outcome, seconds) after every attempt; used for metrics.
         self.on_job_done: list[Callable[[Job, str, float], None]] = []
-
-    # -- control ------------------------------------------------------------------------------
 
     @property
     def in_flight(self) -> int:
@@ -138,35 +148,48 @@ class Worker:
         for signum in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(signum, handle, signum)
 
-    # -- main loop ----------------------------------------------------------------------------
-
     async def run(self) -> None:
         """Run until :meth:`stop` is called, then drain in-flight jobs."""
-        await self.app.connect()
+        # A no-op if the app is already connected (e.g. inside "async with app:").
+        await self.app.connect(pool_size=self.concurrency + POOL_HEADROOM)
+        pool_size = self.app.pool.get_max_size()
+        if pool_size < self.concurrency + POOL_HEADROOM:
+            log.warning(
+                "the app's pool has max_size=%d, a worker with concurrency=%d wants %d: "
+                "handlers that use app.pool may wait for a connection",
+                pool_size,
+                self.concurrency,
+                self.concurrency + POOL_HEADROOM,
+            )
         self._executor = ThreadPoolExecutor(
             max_workers=self.concurrency, thread_name_prefix="pgqueue-sync"
         )
-        await self.app.store.register_worker(
-            self.id,
-            queues=self.queues,
-            concurrency=self.concurrency,
-            lease_seconds=self.lease_seconds,
-        )
-        log.info(
-            "worker %s started: queues=%s concurrency=%d", self.id, self.queues, self.concurrency
-        )
-        self._background = [
-            asyncio.create_task(self._every(self.heartbeat_interval, self._heartbeat)),
-            asyncio.create_task(self._every(self.reap_interval, self._reap)),
-        ]
-        if self.listener is not None:
-            self._background.append(asyncio.create_task(self.listener.run()))
-        if self.scheduler is not None and self.app.schedules:
-            await self.scheduler.sync()
-            self._background.append(
-                asyncio.create_task(self._every(self.periodic_interval, self._fire_periodic))
-            )
+        self._heartbeat_pool = await create_pool(self.app.dsn, min_size=1, max_size=1)
         try:
+            self._heartbeat_store = JobStore(self._heartbeat_pool)
+            await self.app.store.register_worker(
+                self.id,
+                queues=self.queues,
+                concurrency=self.concurrency,
+                lease_seconds=self.lease_seconds,
+            )
+            log.info(
+                "worker %s started: queues=%s concurrency=%d",
+                self.id,
+                self.queues,
+                self.concurrency,
+            )
+            self._background = [
+                asyncio.create_task(self._every(self.heartbeat_interval, self._heartbeat)),
+                asyncio.create_task(self._every(self.reap_interval, self._reap)),
+            ]
+            if self.listener is not None:
+                self._background.append(asyncio.create_task(self.listener.run()))
+            if self.scheduler is not None and self.app.schedules:
+                await self.scheduler.sync()
+                self._background.append(
+                    asyncio.create_task(self._every(self.periodic_interval, self._fire_periodic))
+                )
             await self._loop()
         finally:
             # Leases keep being extended while in-flight jobs drain.
@@ -175,6 +198,8 @@ class Worker:
                 task.cancel()
             await asyncio.gather(*self._background, return_exceptions=True)
             self._executor.shutdown(wait=False, cancel_futures=True)
+            await self._heartbeat_pool.close()
+            self._heartbeat_store = None
             with contextlib.suppress(Exception):
                 await self.app.store.deregister_worker(self.id)
             log.info(
@@ -216,23 +241,48 @@ class Worker:
 
     def _on_done(self, task: asyncio.Task[None]) -> None:
         self._running.pop(task, None)
+        self._overdue.discard(task)
+        self._finishing.discard(task)
         self._wakeup.set()  # a slot is free
 
     async def _drain(self) -> None:
-        """Wait for in-flight jobs until they finish, the timeout passes or a forced stop."""
+        """Wait for in-flight jobs until they finish, the timeout passes or a forced stop.
+
+        After the timeout, async handlers are cancelled and their jobs released.
+        Sync handlers are waited for (the heartbeat keeps their leases alive),
+        because their thread would carry on after a release while another
+        worker runs the same attempt. So are jobs whose outcome is being
+        written. Only a forced stop gives up on them, and so does a handler
+        that is past its task timeout, now or while shutdown waits: its lease
+        is left to expire anyway.
+        """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.shutdown_timeout
-        pending = set(self._running)
+        jobs = dict(self._running)
+        pending = set(jobs)
         while pending and self.shutdown_timeout > 0 and loop.time() < deadline:
             # Short slices so a second signal (shutdown_timeout = 0) takes effect quickly.
             _, pending = await asyncio.wait(pending, timeout=min(0.1, deadline - loop.time()))
-        if pending:
-            log.warning("releasing %d unfinished job(s)", len(pending))
-        for task in pending:
+        waiting = {task for task in pending if task in self._threads or task in self._finishing}
+        if pending - waiting:
+            log.warning("releasing %d unfinished job(s)", len(pending - waiting))
+        for task in pending - waiting:
+            task.cancel()
+        if waiting - self._overdue and self.shutdown_timeout > 0:
+            log.warning(
+                "waiting for %d job(s) that cannot be interrupted (sync handlers or results "
+                "being saved)",
+                len(waiting - self._overdue),
+            )
+        while waiting and self.shutdown_timeout > 0:
+            for task in waiting & self._overdue:
+                task.cancel()
+            waiting -= self._overdue
+            if waiting:
+                _, waiting = await asyncio.wait(waiting, timeout=0.1)
+        for task in waiting:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
-
-    # -- leases ------------------------------------------------------------------------------
 
     async def _every(self, interval: float, action: Callable[[], Awaitable[None]]) -> None:
         while True:
@@ -245,21 +295,27 @@ class Worker:
                 log.exception("background %s failed; will retry", action.__name__)
 
     async def _heartbeat(self) -> None:
-        await self.app.store.touch_worker(
+        # Leases first: the registry row is only for the dashboard, and an
+        # error there must not cost a job its lease.
+        if self._heartbeat_store is None:
+            raise RuntimeError("the worker is not running")
+        store = self._heartbeat_store
+        jobs = {job.id: job for task, job in self._running.items() if task not in self._overdue}
+        if jobs:
+            held = await store.heartbeat(list(jobs), self.id, lease_seconds=self.lease_seconds)
+            still_running = {
+                job.id for task, job in self._running.items() if task not in self._overdue
+            }
+            # A job that finished while the heartbeat was in flight is not a lost lease.
+            for job_id in (jobs.keys() - held) & still_running:
+                log.warning(
+                    "lost the lease on job %d (%s); its outcome will be discarded",
+                    job_id,
+                    jobs[job_id].task,
+                )
+        await store.touch_worker(
             self.id, in_flight=self.in_flight, processed=self.processed, failed=self.failed
         )
-        jobs = {job.id: job for job in self._running.values()}
-        if not jobs:
-            return
-        held = await self.app.store.heartbeat(list(jobs), self.id, lease_seconds=self.lease_seconds)
-        still_running = {job.id for job in self._running.values()}
-        # A job that finished while the heartbeat was in flight is not a lost lease.
-        for job_id in (jobs.keys() - held) & still_running:
-            log.warning(
-                "lost the lease on job %d (%s); its outcome will be discarded",
-                job_id,
-                jobs[job_id].task,
-            )
 
     async def _reap(self) -> None:
         for job_id, status, owner in await self.app.store.reap_expired():
@@ -271,22 +327,39 @@ class Worker:
         assert self.scheduler is not None
         await self.scheduler.tick()
 
-    # -- running one job ---------------------------------------------------------------------
-
     async def _execute(self, job: Job) -> None:
         started = time.perf_counter()
+        me = asyncio.current_task()
         try:
             result = await self._invoke(job)
         except asyncio.CancelledError:
-            await self._release(job)
-            self._notify_hooks(job, "released", time.perf_counter() - started)
+            if me in self._threads:
+                # Forced stop while the thread still runs: it may yet finish its
+                # side effects, so the attempt is not handed back uncharged. The
+                # reaper recovers the job once the lease runs out. Cancelling the
+                # future only detaches it, so the thread does not call back into
+                # a loop that is about to close.
+                self._threads[me].cancel()
+                self.abandoned_threads += 1
+                log.warning(
+                    "abandoning job %d: its sync handler is still running; the lease will expire",
+                    job.id,
+                )
+                self._notify_hooks(job, "abandoned", time.perf_counter() - started)
+            else:
+                await self._release(job)
+                self._notify_hooks(job, "released", time.perf_counter() - started)
             raise
         except Exception as exc:
             self.failed += 1
+            if me is not None:
+                self._finishing.add(me)
             status = await self._record_failure(job, exc)
             self._notify_hooks(job, status.value, time.perf_counter() - started)
         else:
             self.processed += 1
+            if me is not None:
+                self._finishing.add(me)
             await self._record_success(job, result)
             self._notify_hooks(job, JobStatus.SUCCEEDED.value, time.perf_counter() - started)
 
@@ -306,14 +379,43 @@ class Worker:
             args.append(JobContext(job=job, worker_id=self.id))
 
         if task.is_async:
-            call = task.fn(*args)
-        else:
-            loop = asyncio.get_running_loop()
-            ctx = contextvars.copy_context()
-            call = loop.run_in_executor(self._executor, functools.partial(ctx.run, task.fn, *args))
-        if task.options.timeout is not None:
-            return await asyncio.wait_for(call, task.options.timeout)
-        return await call
+            if task.options.timeout is not None:
+                return await asyncio.wait_for(task.fn(*args), task.options.timeout)
+            return await task.fn(*args)
+        return await self._run_in_thread(job, task, args)
+
+    async def _run_in_thread(self, job: Job, task: Task[Any], args: list[Any]) -> Any:
+        """Run a sync handler on the pool and keep the job until the thread returns.
+
+        Cancelling the future of a running thread would only detach it, so the
+        future is always shielded. On a timeout the attempt fails with
+        ``TimeoutError`` once the thread is done, so that a retry cannot run
+        next to it. Its lease is no longer extended from then on: if the thread
+        hangs, the reaper recovers the job when the lease runs out, as it would
+        for a stalled worker, and the late outcome is then discarded.
+        """
+        loop = asyncio.get_running_loop()
+        ctx = contextvars.copy_context()
+        thread = loop.run_in_executor(self._executor, functools.partial(ctx.run, task.fn, *args))
+        me = asyncio.current_task()
+        assert me is not None
+        self._threads[me] = thread
+        thread.add_done_callback(lambda _: self._threads.pop(me, None))
+        if task.options.timeout is None:
+            return await asyncio.shield(thread)
+        try:
+            return await asyncio.wait_for(asyncio.shield(thread), task.options.timeout)
+        except TimeoutError:
+            log.warning(
+                "job %d (%s) timed out; its thread is still running, so its lease will "
+                "not be extended",
+                job.id,
+                job.task,
+            )
+            self._overdue.add(me)
+            with contextlib.suppress(Exception):
+                await asyncio.shield(thread)
+            raise
 
     async def _record_success(self, job: Job, result: Any) -> None:
         try:

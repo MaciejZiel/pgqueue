@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
+import asyncpg
 import pytest
 from pydantic import BaseModel
 
 from pgqueue import JobContext, JobStatus, PermanentError, PgQueue, Retry, RetryPolicy
-from pgqueue.worker import Worker
+from pgqueue import worker as worker_module
+from pgqueue.worker import POOL_HEADROOM, Worker
 
 from .helpers import all_in, count, running, wait_until
 
@@ -143,6 +148,22 @@ async def test_payload_that_no_longer_validates_fails_permanently(app: PgQueue) 
         await wait_until(all_in(app, "failed", 1))
 
 
+async def test_validation_error_inside_a_handler_is_retried(app: PgQueue) -> None:
+    # A handler that validates an upstream response with pydantic can hit a
+    # transient bad answer; only the job's own payload is a permanent problem.
+    @app.task(max_attempts=3)
+    async def parse_upstream(payload: Item) -> None:
+        Item.model_validate({"n": "upstream sent garbage"})
+
+    job_id = await parse_upstream.enqueue(Item(n=1))
+    async with running(make_worker(app)):
+        await wait_until(all_in(app, "retrying", 1))
+
+    job = await app.get_job(job_id)
+    assert job is not None
+    assert job.attempts == 1
+
+
 async def test_unknown_task_is_retried_for_another_worker(app: PgQueue) -> None:
     job_id = await app.enqueue("not-deployed-here", {}, max_attempts=2)
     async with running(make_worker(app)):
@@ -260,6 +281,249 @@ async def test_shutdown_timeout_releases_unfinished_jobs(app: PgQueue) -> None:
     assert "shut down" in job.last_error
 
 
+async def test_shutdown_timeout_waits_for_a_sync_handler_instead_of_releasing_it(
+    app: PgQueue,
+) -> None:
+    # A thread cannot be cancelled. Releasing its job would let another worker
+    # start the same attempt while this thread is still running it.
+    gate = threading.Event()
+    runs = 0
+
+    @app.task()
+    def blocking(payload: Item) -> None:
+        nonlocal runs
+        runs += 1
+        gate.wait(10)
+
+    job_id = await blocking.enqueue(Item(n=1))
+    worker = make_worker(app, shutdown_timeout=0.2, lease_seconds=0.6)
+    task = asyncio.create_task(worker.run())
+    try:
+        await wait_until(all_in(app, "running", 1))
+        worker.stop()
+        await asyncio.sleep(1.0)  # past the shutdown timeout and the first lease
+
+        assert not task.done()
+        job = await app.get_job(job_id)
+        assert job is not None
+        assert job.status is JobStatus.RUNNING
+        assert job.locked_by == worker.id
+    finally:
+        gate.set()
+    await asyncio.wait_for(task, 5)
+
+    job = await app.get_job(job_id)
+    assert job is not None
+    assert job.status is JobStatus.SUCCEEDED
+    assert job.attempts == 1
+    assert runs == 1
+
+
+async def test_forced_stop_leaves_a_running_sync_handler_to_its_lease(app: PgQueue) -> None:
+    gate = threading.Event()
+
+    @app.task()
+    def blocking(payload: Item) -> None:
+        gate.wait(10)
+
+    job_id = await blocking.enqueue(Item(n=1))
+    worker = make_worker(app, shutdown_timeout=60)
+    task = asyncio.create_task(worker.run())
+    try:
+        await wait_until(all_in(app, "running", 1))
+        worker.stop()
+        await asyncio.sleep(0.2)
+        worker.shutdown_timeout = 0  # what a second SIGTERM does
+        await asyncio.wait_for(task, 5)
+
+        # Not handed back as an uncharged attempt: the thread may still finish
+        # its side effects. The reaper takes over once the lease runs out.
+        job = await app.get_job(job_id)
+        assert job is not None
+        assert job.status is JobStatus.RUNNING
+        assert job.attempts == 1
+    finally:
+        gate.set()
+
+
+async def test_sync_handler_keeps_its_job_until_the_timed_out_thread_returns(
+    app: PgQueue,
+) -> None:
+    gate = threading.Event()
+
+    @app.task(timeout=0.1, max_attempts=2, retry=FAST_RETRY)
+    def blocking(payload: Item) -> None:
+        gate.wait(10)
+
+    job_id = await blocking.enqueue(Item(n=1))
+    async with running(make_worker(app)) as worker:
+        try:
+            await wait_until(all_in(app, "running", 1))
+            await asyncio.sleep(0.5)  # well past the timeout
+
+            # With the job retried now, attempt 2 would start next to the
+            # thread that is still running attempt 1.
+            job = await app.get_job(job_id)
+            assert job is not None
+            assert job.status is JobStatus.RUNNING
+            assert job.attempts == 1
+            assert worker.in_flight == 1
+        finally:
+            gate.set()
+        # Attempt 1 is recorded as timed out; attempt 2 finds the gate open.
+        await wait_until(all_in(app, "succeeded", 1))
+
+    job = await app.get_job(job_id)
+    assert job is not None
+    assert job.attempts == 2
+    assert job.last_error is not None
+    assert "TimeoutError" in job.last_error
+
+
+async def test_timed_out_sync_handler_stops_holding_its_lease(app: PgQueue) -> None:
+    # A thread that never returns must not keep its job "running" forever: once the
+    # task's timeout has passed, the lease is no longer extended and the reaper
+    # recovers the job like one of a stalled worker.
+    gate = threading.Event()
+
+    @app.task(timeout=0.1, max_attempts=1)
+    def hangs(payload: Item) -> None:
+        gate.wait(10)
+
+    await hangs.enqueue(Item(n=1))
+    try:
+        async with running(make_worker(app, lease_seconds=0.6, reap_interval=0.1)) as worker:
+            await wait_until(all_in(app, "dead", 1), within=5)
+            assert worker.in_flight == 1  # the thread still holds its slot
+            gate.set()
+    finally:
+        gate.set()
+
+
+async def test_a_reclaimed_job_does_not_lose_track_of_its_new_thread(app: PgQueue) -> None:
+    # After a lost lease the same worker can claim the job again while the old
+    # thread still runs. When the old thread returns, the new attempt must still
+    # count as a running thread, so a forced stop abandons it instead of
+    # releasing it next to that thread.
+    gates = [threading.Event(), threading.Event()]
+    calls = iter(gates)
+
+    @app.task()
+    def blocking(payload: Item) -> None:
+        next(calls).wait(10)
+
+    job_id = await blocking.enqueue(Item(n=1))
+    job = await app.get_job(job_id)
+    assert job is not None
+    worker = make_worker(app)
+    outcomes: list[str] = []
+    worker.on_job_done.append(lambda _job, outcome, _seconds: outcomes.append(outcome))
+    worker._executor = ThreadPoolExecutor(max_workers=2)
+    try:
+        first = asyncio.create_task(worker._execute(job))
+        await asyncio.sleep(0.1)
+        second = asyncio.create_task(worker._execute(job))
+        await asyncio.sleep(0.1)
+        gates[0].set()
+        await asyncio.wait_for(first, 5)
+
+        second.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await second
+        assert outcomes[-1] == "abandoned"
+    finally:
+        for gate in gates:
+            gate.set()
+        worker._executor.shutdown(wait=True)
+
+
+async def test_a_failed_start_closes_the_heartbeat_connection(
+    app: PgQueue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pools: list[asyncpg.Pool] = []
+
+    async def create_and_remember(*args: Any, **kwargs: Any) -> asyncpg.Pool:
+        pool = await asyncpg.create_pool(*args, **kwargs)
+        pools.append(pool)
+        return pool
+
+    async def refuse(*args: Any, **kwargs: Any) -> None:
+        raise OSError("database went away")
+
+    monkeypatch.setattr(worker_module, "create_pool", create_and_remember)
+    monkeypatch.setattr(app.store, "register_worker", refuse)
+    with pytest.raises(OSError, match="database went away"):
+        await make_worker(app).run()
+    assert pools
+    assert all(pool.is_closing() for pool in pools)
+
+
+async def test_worker_warns_when_an_open_pool_is_smaller_than_its_concurrency(
+    clean_db: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # connect() does nothing once the pool exists, so a worker started after
+    # "async with app:" cannot resize it. It should at least say so. The default
+    # pool of 10 is one short of what concurrency 8 plus the headroom needs.
+    async with PgQueue(clean_db) as app, running(make_worker(app, concurrency=8)):
+        await asyncio.sleep(0.1)
+    assert "max_size=10" in caplog.text
+    assert "concurrency=8" in caplog.text
+
+
+async def test_shutdown_stops_waiting_for_a_thread_that_times_out_meanwhile(
+    app: PgQueue,
+) -> None:
+    # The thread passes its task timeout while shutdown waits for it. From then on
+    # its lease is not extended and the reaper may hand the job to another worker,
+    # so there is nothing left to wait for.
+    gate = threading.Event()
+
+    @app.task(timeout=0.5, max_attempts=3)
+    def hangs(payload: Item) -> None:
+        gate.wait(10)
+
+    await hangs.enqueue(Item(n=1))
+    worker = make_worker(app, shutdown_timeout=0.2, lease_seconds=0.6, reap_interval=0.1)
+    task = asyncio.create_task(worker.run())
+    try:
+        await wait_until(all_in(app, "running", 1))
+        worker.stop()
+        await asyncio.wait_for(task, 3)
+    finally:
+        gate.set()
+
+
+async def test_shutdown_does_not_cancel_a_job_while_its_result_is_saved(
+    app: PgQueue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The handler has already returned; cancelling the write of its result would
+    # leave the job to the reaper, which would run it a second time.
+    saving = asyncio.Event()
+    complete = app.store.complete
+
+    async def slow_complete(*args: Any, **kwargs: Any) -> bool:
+        saving.set()
+        await asyncio.sleep(0.5)
+        return await complete(*args, **kwargs)
+
+    monkeypatch.setattr(app.store, "complete", slow_complete)
+
+    @app.task()
+    def quick(payload: Item) -> None:
+        return None
+
+    job_id = await quick.enqueue(Item(n=1))
+    worker = make_worker(app, shutdown_timeout=0.1)
+    task = asyncio.create_task(worker.run())
+    await asyncio.wait_for(saving.wait(), 5)
+    worker.stop()
+    await asyncio.wait_for(task, 5)
+
+    job = await app.get_job(job_id)
+    assert job is not None
+    assert job.status is JobStatus.SUCCEEDED
+
+
 def test_worker_validates_arguments() -> None:
     app = PgQueue("postgresql://localhost/unused")
     with pytest.raises(ValueError, match="concurrency"):
@@ -297,6 +561,7 @@ async def test_heartbeat_does_not_warn_about_jobs_that_finished_meanwhile(
 
     await slow.enqueue(Item(n=1))
     worker = make_worker(app)
+    worker._heartbeat_store = app.store  # what run() sets up, minus the extra pool
     [job] = await app.store.claim(["default"], limit=1, worker_id=worker.id, lease_seconds=30)
     task = asyncio.create_task(asyncio.sleep(10))
     worker._running[task] = job
@@ -326,6 +591,7 @@ async def test_heartbeat_still_warns_when_a_running_job_lost_its_lease(
 
     await slow.enqueue(Item(n=1))
     worker = make_worker(app)
+    worker._heartbeat_store = app.store  # what run() sets up, minus the extra pool
     [job] = await app.store.claim(["default"], limit=1, worker_id=worker.id, lease_seconds=30)
     task = asyncio.create_task(asyncio.sleep(10))
     worker._running[task] = job
@@ -337,3 +603,22 @@ async def test_heartbeat_still_warns_when_a_running_job_lost_its_lease(
     task.cancel()
 
     assert f"lost the lease on job {job.id}" in caplog.text
+
+
+async def test_worker_sizes_the_pool_for_its_concurrency(clean_db: str) -> None:
+    sized_by_worker = PgQueue(clean_db)
+    worker = make_worker(sized_by_worker, concurrency=32)
+    async with running(worker):
+        await wait_until(lambda: _connected(sized_by_worker))
+        assert sized_by_worker.pool.get_max_size() == 32 + POOL_HEADROOM
+    await sized_by_worker.close()
+
+    explicit = PgQueue(clean_db, pool_max_size=4)
+    async with running(make_worker(explicit, concurrency=32)):
+        await wait_until(lambda: _connected(explicit))
+        assert explicit.pool.get_max_size() == 4
+    await explicit.close()
+
+
+async def _connected(app: PgQueue) -> bool:
+    return app._pool is not None

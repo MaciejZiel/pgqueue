@@ -63,6 +63,25 @@ async def test_sigterm_drains_in_flight_jobs(app: PgQueue) -> None:
     assert await count(app, "queued") == 1
 
 
+async def test_second_sigterm_ends_the_process_despite_a_running_thread(app: PgQueue) -> None:
+    await app.enqueue("sample.block", {"seconds": 30})
+    proc = await _spawn("worker", "tests.sample_app:app")
+    try:
+        await wait_until(all_in(app, "running", 1), within=20)
+        proc.send_signal(signal.SIGTERM)
+        await asyncio.sleep(0.5)
+        proc.send_signal(signal.SIGTERM)
+        # Without exiting explicitly, the interpreter would join the thread first.
+        output, _ = await asyncio.wait_for(proc.communicate(), 10)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+
+    log = output.decode()
+    assert "second SIGTERM" in log
+    assert proc.returncode != 0, log
+
+
 def test_load_app_errors() -> None:
     with pytest.raises(SystemExit, match="MODULE:ATTRIBUTE"):
         load_app("tests.sample_app")

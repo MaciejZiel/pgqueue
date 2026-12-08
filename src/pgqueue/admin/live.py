@@ -1,10 +1,9 @@
 """Shared live snapshots for the dashboard.
 
 Computing a snapshot costs a handful of queries. Doing that per viewer would
-make the database load grow with the audience, which is not acceptable for a
-public dashboard. :class:`LiveFeed` computes one snapshot per interval, no
-matter how many browsers are subscribed (or polling), and does nothing at all
-while nobody is looking.
+make the database load grow with the number of open tabs. :class:`LiveFeed`
+computes one snapshot per interval, no matter how many browsers are subscribed
+(or polling), and does nothing at all while nobody is looking.
 """
 
 from __future__ import annotations

@@ -49,8 +49,6 @@ class Generator:
         self.paused = False
         self._carry = 0.0
 
-    # -- what to enqueue ------------------------------------------------------------------------
-
     def _pick(self) -> str:
         weights = [w for w, _ in MIX]
         return self.rng.choices([name for _, name in MIX], weights)[0]
@@ -110,8 +108,6 @@ class Generator:
         self.enqueued += len(ids)
         log.info("burst: %d %s jobs", len(ids), kind)
         return len(ids)
-
-    # -- pacing ---------------------------------------------------------------------------------
 
     def current_rate(self, elapsed: float) -> float:
         """Jobs per second now: a slow wave around the configured average."""

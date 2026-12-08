@@ -110,7 +110,29 @@ async def test_task_without_payload(app: PgQueue) -> None:
     assert job is not None
     assert job.payload == {}
     with pytest.raises(PayloadError):
-        await tick.enqueue({"unexpected": True})
+        await tick.enqueue({"unexpected": True})  # type: ignore[arg-type]
+
+
+async def test_a_task_with_a_payload_model_needs_a_payload(app: PgQueue) -> None:
+    @app.task()
+    async def send(payload: Email) -> None: ...
+
+    with pytest.raises(PayloadError):
+        await send.enqueue()  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("max_attempts", [0, -1])
+async def test_enqueue_rejects_a_max_attempts_below_one(app: PgQueue, max_attempts: int) -> None:
+    @app.task()
+    async def send(payload: Email) -> None: ...
+
+    with pytest.raises(ValueError, match="max_attempts"):
+        await send.enqueue(Email(to="x"), max_attempts=max_attempts)
+    with pytest.raises(ValueError, match="max_attempts"):
+        await send.enqueue_many([Email(to="x")], max_attempts=max_attempts)
+    with pytest.raises(ValueError, match="max_attempts"):
+        await app.enqueue("other.task", {}, max_attempts=max_attempts)
+    assert await app.pool.fetchval("SELECT count(*) FROM pgqueue_jobs") == 0
 
 
 def test_handler_signature_is_checked() -> None:
@@ -163,3 +185,21 @@ async def test_enqueue_joins_the_callers_transaction(app: PgQueue) -> None:
 
     assert await app.get_job(doomed) is None
     assert await app.get_job(kept) is not None
+
+
+async def test_enqueue_many_joins_the_callers_transaction(app: PgQueue) -> None:
+    @app.task()
+    async def send(payload: Email) -> None: ...
+
+    async with app.pool.acquire() as conn:
+        tx = conn.transaction()
+        await tx.start()
+        doomed = await send.enqueue_many([Email(to="a"), Email(to="b")], connection=conn)
+        await tx.rollback()
+
+        async with conn.transaction():
+            kept = await send.enqueue_many([Email(to="c")], connection=conn)
+
+    assert len(doomed) == 2
+    assert all([await app.get_job(job_id) is None for job_id in doomed])
+    assert [await app.get_job(job_id) is not None for job_id in kept] == [True]

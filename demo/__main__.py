@@ -21,12 +21,9 @@ def main() -> None:
         build_app(settings),
         host=settings.host,
         port=settings.port,
-        root_path=settings.root_path,
         log_level="warning",
         access_log=False,
         timeout_graceful_shutdown=3,  # open event streams must not block shutdown
-        proxy_headers=True,
-        forwarded_allow_ips="127.0.0.1",
     )
 
 

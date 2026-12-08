@@ -114,12 +114,8 @@ not need because its job rows already hold them. Celery is charged that extra ro
 | 2,048 B | 4,728 (3,923-5,454) | 2,990 (1,320-3,016) |
 | 16,384 B | 4,694 (3,369-4,930) | 2,549 (1,156-2,587) |
 
-One-minute load average sampled at each measurement: min 0.8, median 1.7, max 11.2.
-
-Results file schema 2: every record has the load average before and after the measurement
-and its position in the pair. The rows labelled "Celery + Valkey" in the enqueue and pickup
-tables are the same Celery configuration as in the column headers above.
-
+The rows labelled "Celery + Valkey" in the enqueue and pickup tables are the same Celery
+configuration as in the column headers above.
 
 ## How to read this
 
@@ -145,15 +141,13 @@ load average before those runs (1.4 to 2.8) does not explain it. For that reason
 as the median ratio, which is pulled up by the slow Celery runs.
 
 **The machine was not idle.** The 1-minute load average sampled around the measurements was
-0.8 at minimum, 1.7 at median and 11.2 at maximum on a 16-thread CPU. Before each drain
-measurement it was between 0.8 and 3.6. That is far quieter than a first run that was taken
-with a load of 4 to 38, and the spread between runs is now small for most cells, but it is
-not a dedicated machine, and the peak of 11 shows something else ran at times.
+0.8 at minimum, 1.7 at median and 11.2 at maximum on a 16-thread CPU, and between 0.8 and 3.6
+before each drain measurement. The spread between runs is small for most cells, but the peak
+of 11 shows that something else ran at times.
 
-**Single-job enqueue favours Celery, as it should.** A Valkey publish with persistence off
-is a memory write; a pgqueue `enqueue()` is a durable commit. The median was 226 jobs/s for
-pgqueue against 1,251 for Celery with one client, 395 against 774 with ten concurrent clients.
-That gap is what durability costs. If you enqueue inside a transaction you are committing
+**Single-job enqueue favours Celery.** The median was 226 jobs/s for pgqueue against 1,251
+for Celery with one client, 395 against 774 with ten concurrent clients, because each
+`enqueue()` waits for a commit. If you enqueue inside a transaction you are committing
 anyway, the job rides on that commit and adds one INSERT. If you can batch, `enqueue_many`
 amortizes the commit: 14,162 jobs/s with 1,000 jobs per call, which is higher than Celery's
 single-job rate (Celery has no bulk publish, so there is no like-for-like number).
@@ -161,7 +155,7 @@ single-job rate (Celery has no bulk publish, so there is no like-for-like number
 **Pickup latency is low for both at this rate, and Celery's is lower.** With idle workers
 the median is 3.9 to 6.5 ms for pgqueue and 3.4 to 3.6 ms for Celery. pgqueue's p99 is 9 to
 22 ms against 4.1 to 4.7 ms for Celery. The intervals are not equivalent (see "What is
-timed": pgqueue's includes a durable commit, Celery's does not), so read this as "both are in
+timed"), so read this as "both are in
 single-digit milliseconds at the median", not as a pure speed comparison. At 1 worker
 pgqueue's median is highest (6.5 ms) and it falls as workers are added.
 
@@ -174,8 +168,8 @@ effect.
 ## Why more workers help, and where SKIP LOCKED contention comes in
 
 A pgqueue worker claims up to as many jobs as it has free slots with one statement
-(`UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED)`, see `store.py`). Without
-`SKIP LOCKED`, two workers that select the same head of the queue would serialize: the
+(an `UPDATE` over a `LATERAL ... FOR UPDATE SKIP LOCKED` subquery per queue, see
+[design.md](design.md#claiming)). Without `SKIP LOCKED`, two workers that select the same head of the queue would serialize: the
 second one blocks until the first commits and then finds the rows taken. With it, a
 claimer passes over rows another transaction has locked and takes the next ones in index
 order, so N workers receive disjoint rows and never wait for each other.
@@ -201,18 +195,16 @@ across worker counts on a dedicated machine.
   compete for the same 16 threads and the same disk. On separate hosts the network adds
   latency and the CPU contention disappears. Neither is modeled here.
 * **Not a dedicated machine.** See above. The load averages are stored with every measurement.
-* **The ratios are not like-for-like.** Besides durability, the pickup intervals differ in
-  what they contain (see "What is timed").
+* **The ratios are not like-for-like.** Durability differs and the pickup intervals measure
+  different things (see "What is timed").
 * **Six runs.** Enough to show the spread, not enough for confidence intervals.
 * **No-op handler.** Real jobs spend time in their handler, which moves the bottleneck away
   from the queue. For handlers that take tens of milliseconds or longer, the queue is
   unlikely to be the limit at these rates.
 * **Default Postgres.** `shared_buffers = 128MB` and the default WAL settings. Tuning
   would likely move the numbers, and it was not tried.
-* **Durability is not equal, in enqueue and in drain.** pgqueue commits every job, every
-  claim and every completion with an fsync; Valkey runs without persistence and Celery
-  acknowledges early (`acks_late=False`), so a crash loses in-flight tasks. A Valkey with
-  `appendonly yes`, or Celery with `acks_late=True`, would be slower; neither was measured.
+* **Durable Celery was not measured.** A Valkey with `appendonly yes`, or Celery with
+  `acks_late=True`, would be slower.
 * **Celery outliers.** Three of the Celery cells (4 workers run 6, 8 workers runs 5 and 6) were
   two to three times slower than its other runs for a reason that was not investigated.
 * **Celery configuration.** One configuration (thread pool, 32 threads per process,
@@ -225,29 +217,21 @@ across worker counts on a dedicated machine.
 * **Single-job enqueue measures a sequential client.** The "10 concurrent clients" row shares
   one asyncpg pool (pgqueue) or ten threads (Celery); both are bound by the same machine.
 
-## Method (schema 2)
+## Method
 
-`bench/bench.py` counterbalances the order and records the load; the numbers in this document
-come from a run of it.
+`bench/bench.py` produced the numbers in this document (2026-10-14, 6 runs).
 
-* **Counterbalanced order.** In every repeat, odd run numbers measure pgqueue first and
-  even run numbers measure Celery first. Use an even `--runs` (the published run used 6)
-  for an exactly balanced design.
-* **Cool-down between the two systems of a pair.** `--cooldown SECONDS` (default 30, forced
-  to 0 with `--quick`) pauses between them so the checkpointer and autovacuum started by
-  the first measurement can settle instead of landing in the second one. It also adds
-  about 30 s per pair to the run time.
-* **Load before and after each measurement.** Each record has `load_1min_before` and
-  `load_1min` (after), the 1-minute load average from `/proc/loadavg`, and `position`
+* **Counterbalanced order.** Odd run numbers measure pgqueue first and even run numbers
+  measure Celery first. Use an even `--runs` for a balanced design.
+* **Cool-down between the two systems of a pair.** `--cooldown SECONDS` (default 30, 0 with
+  `--quick`) lets the checkpointer and autovacuum started by the first measurement settle
+  before the second one.
+* **Load before and after each measurement.** Each record in `bench/results.json` has
+  `load_1min_before` and `load_1min` from `/proc/loadavg`, and its `position` in the pair
   (`first`, `second`, or `only` for `enqueue_many`, which has no Celery counterpart).
-* **Results file version.** `bench/results.json` has `schema_version: 2`, and `parameters`
-  gains `counterbalanced` and `cooldown_s`. The checked-in file is the schema 2 run described
-  here (2026-10-14, 6 runs). An older file without `schema_version` is schema 1; `bench.report`
-  and `bench.chart` read both versions.
 
 To rerun:
 
     make bench ARGS="--runs 6"
 
-The published run took about 25 minutes. Check `uptime` first and do not run other jobs at
-the same time, otherwise the load columns will just document the same problem again.
+It takes about 25 minutes. Check `uptime` first and do not run other jobs at the same time.

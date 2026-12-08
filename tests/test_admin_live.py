@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 import pytest_asyncio
@@ -14,14 +16,14 @@ from pgqueue import JobStatus, PgQueue
 from pgqueue.admin import create_app, live, queries
 from pgqueue.admin.live import LiveFeed
 
-from .asgi import Client
+from .asgi import Client, first_event
 
 ACTION = {"X-PgQueue-Action": "1"}
 
 
 @pytest_asyncio.fixture
 async def read_only(app: PgQueue) -> AsyncIterator[FastAPI]:
-    admin_app = create_app(app.dsn, read_only=True, banner="Live demo")
+    admin_app = create_app(app.dsn, read_only=True)
     yield admin_app
     await admin_app.state.feed.close()
     await admin_app.state.engine.dispose()
@@ -59,7 +61,25 @@ async def test_read_only_mode_has_no_mutating_endpoints(app: PgQueue, read_only:
     assert (await client.get(f"/api/jobs/{job_id}")).status == 200
     page = (await client.get("/")).text
     assert 'data-read-only="true"' in page
-    assert "Live demo" in page
+
+
+async def test_read_only_mode_shows_the_same_job_and_worker_details(
+    app: PgQueue, read_only: FastAPI
+) -> None:
+    traceback = 'Traceback (most recent call last):\n  File "/srv/app/jobs.py"\nRuntimeError: boom'
+    worker_id = "host-1:4242:abc123"
+    job_id = await app.enqueue("demo.task", {}, max_attempts=1)
+    await app.store.register_worker(worker_id, queues=["default"], concurrency=1, lease_seconds=30)
+    [job] = await app.store.claim(["default"], limit=1, worker_id=worker_id, lease_seconds=30)
+    await app.store.fail(job, worker_id, status=JobStatus.DEAD, error=traceback)
+    client = Client(read_only)
+
+    stored = (await client.get(f"/api/jobs/{job_id}")).json()
+    [worker] = (await client.get("/api/live")).json()["workers"]
+
+    assert (stored["last_error"], stored["locked_by"]) == (traceback, worker_id)
+    assert worker["id"] == worker_id
+    assert worker["hostname"] is not None
 
 
 async def test_default_mode_keeps_the_actions(app: PgQueue, admin: FastAPI) -> None:
@@ -182,6 +202,19 @@ async def test_feed_caches_for_polling_clients(app: PgQueue, admin: FastAPI) -> 
     assert await feed.current() is first
 
 
+async def test_stream_sends_snapshots_as_server_sent_events(app: PgQueue, admin: FastAPI) -> None:
+    response = await first_event(admin, "/api/stream")
+
+    assert response.status == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"  # nginx must not buffer it
+    event, _, _ = response.body.partition(b"\n\n")
+    assert event.startswith(b"data: ")
+    assert "totals" in json.loads(event.removeprefix(b"data: "))
+    assert admin.state.feed.subscribers == 0  # the hang-up freed the slot
+
+
 async def test_stream_endpoint_refuses_when_full(app: PgQueue, admin: FastAPI) -> None:
     admin.state.feed = LiveFeed(admin.state.engine, read_only=False, max_subscribers=0)
 
@@ -282,3 +315,52 @@ async def test_read_only_app_exposes_only_safe_methods(read_only: FastAPI) -> No
         for method in ("POST", "PUT", "PATCH", "DELETE"):
             response = await client.request(method, concrete, headers=ACTION)
             assert response.status in (404, 405), (method, concrete, response.status)
+
+
+async def test_live_snapshot_has_each_queues_backlog_history(app: PgQueue, admin: FastAPI) -> None:
+    await app.pool.execute(
+        """
+        INSERT INTO pgqueue_jobs (queue, task, status, run_at, started_at, finished_at, attempts)
+        VALUES
+          ('mail', 't', 'succeeded', now() - interval '60 s', now() - interval '30 s',
+           now() - interval '29 s', 1),
+          ('mail', 't', 'queued', now() - interval '10.5 s', NULL, NULL, 0),
+          ('mail', 't', 'queued', now() + interval '1 hour', NULL, NULL, 0)
+        """
+    )
+
+    history = (await Client(admin).get("/api/live")).json()["backlog"]["mail"]
+
+    # One sample per second for the last two minutes, the newest last. A job counts while it
+    # is due and not yet claimed.
+    assert len(history) == 120
+    assert history[0] == 0
+    assert history[-45] == 1  # the finished job waited from -60 s until it was claimed at -30 s
+    assert history[-20] == 0
+    assert history[-1] == 1  # the job due 10 s ago; the one due in an hour does not count
+
+
+async def test_live_answers_503_with_the_cause_when_the_database_is_unreachable() -> None:
+    admin_app = create_app("postgresql://pgqueue:pgqueue@127.0.0.1:1/none")
+    try:
+        response = await Client(admin_app).get("/api/live")
+    finally:
+        await admin_app.state.feed.close()
+        await admin_app.state.engine.dispose()
+
+    assert response.status == 503
+    assert response.json()["detail"].startswith("database unavailable: ")
+
+
+async def test_live_answers_503_when_the_database_refuses_the_login(clean_db: str) -> None:
+    parts = urlsplit(clean_db)
+    wrong = parts._replace(netloc=f"{parts.username}:wrong-password@{parts.hostname}:{parts.port}")
+    admin_app = create_app(urlunsplit(wrong))
+    try:
+        response = await Client(admin_app).get("/api/live")
+    finally:
+        await admin_app.state.feed.close()
+        await admin_app.state.engine.dispose()
+
+    assert response.status == 503
+    assert "password authentication failed" in response.json()["detail"]

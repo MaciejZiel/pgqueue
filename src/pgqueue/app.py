@@ -17,10 +17,19 @@ from pgqueue.dsn import asyncpg_dsn
 from pgqueue.errors import PayloadError, PgQueueError, UnknownTaskError
 from pgqueue.models import Job, JobContext
 from pgqueue.periodic import PeriodicSchedule
-from pgqueue.store import JobPool, JobStore, create_pool
+from pgqueue.store import JobStore, create_pool
 
 DEFAULT_QUEUE = "default"
 DEFAULT_MAX_ATTEMPTS = 5
+DEFAULT_POOL_MAX_SIZE = 10
+
+
+def _check_max_attempts(max_attempts: int | None, default: int) -> int:
+    if max_attempts is None:
+        return default
+    if max_attempts < 1:
+        raise ValueError("max_attempts must be >= 1")
+    return max_attempts
 
 
 def resolve_schedule(
@@ -81,8 +90,6 @@ class Task[M: BaseModel | None]:
         """Call the handler directly, bypassing the queue (handy in unit tests)."""
         return self.fn(*args, **kwargs)
 
-    # -- payloads ---------------------------------------------------------------------------
-
     def dump_payload(self, payload: M | dict[str, Any] | None) -> dict[str, Any]:
         if self.payload_model is None:
             if payload is not None:
@@ -103,13 +110,41 @@ class Task[M: BaseModel | None]:
     def load_payload(self, raw: dict[str, Any]) -> BaseModel | None:
         if self.payload_model is None:
             return None
-        return self.payload_model.model_validate(raw)
+        try:
+            return self.payload_model.model_validate(raw)
+        except ValidationError as exc:
+            raise PayloadError(f"stored payload for {self.name!r} is invalid: {exc}") from exc
 
-    # -- enqueueing -------------------------------------------------------------------------
+    @overload
+    async def enqueue(
+        self: Task[None],
+        payload: None = None,
+        *,
+        queue: str | None = None,
+        priority: int | None = None,
+        max_attempts: int | None = None,
+        idempotency_key: str | None = None,
+        delay: float | timedelta | None = None,
+        run_at: datetime | None = None,
+        connection: asyncpg.Connection | None = None,
+    ) -> int: ...
+    @overload
+    async def enqueue[N: BaseModel](
+        self: Task[N],
+        payload: N | dict[str, Any],
+        *,
+        queue: str | None = None,
+        priority: int | None = None,
+        max_attempts: int | None = None,
+        idempotency_key: str | None = None,
+        delay: float | timedelta | None = None,
+        run_at: datetime | None = None,
+        connection: asyncpg.Connection | None = None,
+    ) -> int: ...
 
     async def enqueue(
         self,
-        payload: M | dict[str, Any] | None = None,
+        payload: Any = None,
         *,
         queue: str | None = None,
         priority: int | None = None,
@@ -121,6 +156,8 @@ class Task[M: BaseModel | None]:
     ) -> int:
         """Add one job for this task and return its id.
 
+        A task with a payload model takes an instance of that model or a dict
+        that validates against it; a task without one takes no payload.
         ``delay`` (seconds or a timedelta) or ``run_at`` (an aware datetime)
         schedule the job for later; until then it is invisible to workers.
 
@@ -139,7 +176,7 @@ class Task[M: BaseModel | None]:
             priority=self.options.priority if priority is None else priority,
             run_at=at,
             delay=seconds,
-            max_attempts=max_attempts or self.options.max_attempts,
+            max_attempts=_check_max_attempts(max_attempts, self.options.max_attempts),
             idempotency_key=idempotency_key,
             connection=connection,
         )
@@ -155,9 +192,15 @@ class Task[M: BaseModel | None]:
         max_attempts: int | None = None,
         delay: float | timedelta | None = None,
         run_at: datetime | None = None,
+        connection: asyncpg.Connection | None = None,
     ) -> list[int]:
-        """Add many jobs in a single INSERT; returns the ids actually created."""
+        """Add many jobs in a single INSERT; returns the ids actually created.
+
+        ``connection`` works as in :meth:`enqueue`: all of the jobs commit or
+        roll back with the caller's transaction.
+        """
         at, seconds = resolve_schedule(delay, run_at)
+        attempts = _check_max_attempts(max_attempts, self.options.max_attempts)
         return await self.app.store.insert_many(
             queue=queue or self.options.queue,
             task=self.name,
@@ -166,7 +209,8 @@ class Task[M: BaseModel | None]:
             priority=self.options.priority if priority is None else priority,
             run_at=at,
             delay=seconds,
-            max_attempts=max_attempts or self.options.max_attempts,
+            max_attempts=attempts,
+            connection=connection,
         )
 
 
@@ -223,28 +267,43 @@ class _TaskDecorator:
 class PgQueue:
     """A queue application: the task registry plus a connection pool.
 
-    >>> app = PgQueue("postgresql://localhost/app")
-    >>> @app.task(queue="emails", max_attempts=8)
-    ... async def send_welcome(payload: Welcome) -> None: ...
-    >>> async with app:
-    ...     await send_welcome.enqueue(Welcome(user_id=42))
+    ::
+
+        class Welcome(BaseModel):
+            user_id: int
+
+        app = PgQueue("postgresql://localhost/app")
+
+        @app.task(queue="emails", max_attempts=8)
+        async def send_welcome(payload: Welcome) -> None: ...
+
+        async with app:
+            await send_welcome.enqueue(Welcome(user_id=42))
     """
 
-    def __init__(self, dsn: str, *, pool_min_size: int = 1, pool_max_size: int = 10) -> None:
+    def __init__(
+        self, dsn: str, *, pool_min_size: int = 1, pool_max_size: int | None = None
+    ) -> None:
         self.dsn = asyncpg_dsn(dsn)
         self.pool_min_size = pool_min_size
         self.pool_max_size = pool_max_size
         self.tasks: dict[str, Task[Any]] = {}
         self.schedules: dict[str, PeriodicSchedule] = {}
-        self._pool: JobPool | None = None
+        self._pool: asyncpg.Pool | None = None
         self._store: JobStore | None = None
 
-    # -- lifecycle --------------------------------------------------------------------------
+    async def connect(self, *, pool_size: int | None = None) -> None:
+        """Open the connection pool (a no-op if it is open).
 
-    async def connect(self) -> None:
+        Without an explicit ``pool_max_size`` the pool holds up to
+        ``pool_size`` connections, or 10. A worker passes its concurrency plus
+        a little headroom, so that handlers which use ``app.pool`` do not
+        queue for connections.
+        """
         if self._pool is None:
+            max_size = self.pool_max_size or pool_size or DEFAULT_POOL_MAX_SIZE
             self._pool = await create_pool(
-                self.dsn, min_size=self.pool_min_size, max_size=self.pool_max_size
+                self.dsn, min_size=min(self.pool_min_size, max_size), max_size=max_size
             )
             self._store = JobStore(self._pool)
 
@@ -262,7 +321,7 @@ class PgQueue:
         await self.close()
 
     @property
-    def pool(self) -> JobPool:
+    def pool(self) -> asyncpg.Pool:
         if self._pool is None:
             raise PgQueueError("PgQueue is not connected; call `await app.connect()` first")
         return self._pool
@@ -272,8 +331,6 @@ class PgQueue:
         if self._store is None:
             raise PgQueueError("PgQueue is not connected; call `await app.connect()` first")
         return self._store
-
-    # -- registry ---------------------------------------------------------------------------
 
     def task(
         self,
@@ -347,8 +404,6 @@ class PgQueue:
         except KeyError:
             raise UnknownTaskError(name) from None
 
-    # -- untyped API ------------------------------------------------------------------------
-
     async def enqueue(
         self,
         task: str,
@@ -386,7 +441,7 @@ class PgQueue:
             priority=priority or 0,
             run_at=at,
             delay=seconds,
-            max_attempts=max_attempts or DEFAULT_MAX_ATTEMPTS,
+            max_attempts=_check_max_attempts(max_attempts, DEFAULT_MAX_ATTEMPTS),
             idempotency_key=idempotency_key,
             connection=connection,
         )

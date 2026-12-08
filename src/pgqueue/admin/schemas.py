@@ -51,9 +51,8 @@ class ThroughputPoint(BaseModel):
 
 class WorkerOut(BaseModel):
     id: str
-    hostname: str | None
-    """``None`` on the public dashboard, which shows a stable label as ``id`` instead."""
-    pid: int | None
+    hostname: str
+    pid: int
     queues: list[str]
     concurrency: int
     lease_seconds: float
@@ -155,4 +154,6 @@ class Snapshot(BaseModel):
     running: list[RunningJob]
     periodic: list[PeriodicOut]
     stats: LiveStats
+    backlog: dict[str, list[int]]
+    """Per queue: jobs due and not yet claimed, one sample per second over the window."""
     feed: list[FeedItem]

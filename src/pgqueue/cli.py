@@ -123,6 +123,12 @@ def main(argv: Sequence[str] | None = None) -> None:
 
             WorkerMetrics(worker).serve(args.metrics_port)
         asyncio.run(run_worker(worker))
+        if worker.abandoned_threads:
+            # A second signal means stop now, but the interpreter would join the
+            # executor's threads before exiting. Their jobs are left to the lease.
+            log.warning("exiting with %d sync handler(s) still running", worker.abandoned_threads)
+            logging.shutdown()
+            os._exit(1)
     elif args.command == "prune":
         deleted = asyncio.run(prune(_dsn(args.dsn), args.older_than_days * 86400))
         log.info("deleted %d finished job(s)", deleted)

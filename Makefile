@@ -2,7 +2,7 @@
 #
 #   make bench          start Postgres and Valkey, run the full benchmark, draw the chart
 #   make bench-quick    the same with tiny numbers, to check the setup works
-#   make bench-chart    redraw docs/benchmarks.png from bench/results.json
+#   make bench-chart    redraw docs/benchmarks-*.svg from bench/results.json
 #   make bench-down     stop the benchmark containers
 #
 # Override the ports if the defaults are taken, e.g. `make bench PG_PORT=55461`.

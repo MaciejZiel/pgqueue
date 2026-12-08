@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
+import asyncpg
 from fastapi import (
     APIRouter,
     Depends,
@@ -21,17 +23,13 @@ from fastapi import (
 from fastapi import (
     Path as PathParam,
 )
-from fastapi.responses import (
-    FileResponse,
-    HTMLResponse,
-    PlainTextResponse,
-    Response,
-    StreamingResponse,
-)
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from prometheus_client import CONTENT_TYPE_LATEST
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from pgqueue import __version__
@@ -51,6 +49,18 @@ _basic = HTTPBasic(auto_error=False)
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=HERE / "templates")
+
+
+def _asset_versions(*names: str) -> dict[str, str]:
+    """A short hash of each static file's content, for its cache-busting query string.
+
+    The package version alone would let a browser keep last release's stylesheet after an
+    upgrade that did not bump it (or a development checkout that changed the file).
+    """
+    return {
+        name: hashlib.sha256((HERE / "static" / name).read_bytes()).hexdigest()[:12]
+        for name in names
+    }
 
 
 def _engine(request: Request) -> AsyncEngine:
@@ -98,17 +108,22 @@ MAX_ID = 2**63 - 1
 JobId = Annotated[int, PathParam(ge=1, le=MAX_ID)]
 
 
-def _public(request: Request) -> bool:
-    public: bool = request.app.state.read_only
-    return public
-
-
 def _feed(request: Request) -> LiveFeed:
     feed: LiveFeed = request.app.state.feed
     return feed
 
 
 Feed = Annotated[LiveFeed, Depends(_feed)]
+
+
+def _live_slot(feed: Feed) -> LiveFeed:
+    # Checked before the stream starts: once it has, the status is already 200.
+    if feed.subscribers >= feed.max_subscribers:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "too many live viewers")
+    return feed
+
+
+LiveSlot = Annotated[LiveFeed, Depends(_live_slot)]
 
 api = APIRouter(prefix="/api", dependencies=[Depends(_authenticate)])
 # Everything that changes state lives on its own router, so a read-only
@@ -118,16 +133,15 @@ actions = APIRouter(prefix="/api", dependencies=[Depends(_authenticate)])
 
 @api.get("/overview")
 async def get_overview(
-    request: Request, engine: Engine, minutes: Annotated[int, Query(ge=1, le=24 * 60)] = 60
+    engine: Engine, minutes: Annotated[int, Query(ge=1, le=24 * 60)] = 60
 ) -> Overview:
     """Counts per queue and status, queue lag, throughput, workers and schedules."""
     async with engine.connect() as conn:
-        return await queries.overview(conn, minutes=minutes, redact=_public(request))
+        return await queries.overview(conn, minutes=minutes)
 
 
 @api.get("/jobs")
 async def list_jobs(
-    request: Request,
     engine: Engine,
     *,
     status_: Annotated[str | None, Query(alias="status", description="comma-separated")] = None,
@@ -144,14 +158,13 @@ async def list_jobs(
             task=task,
             before_id=before_id,
             limit=limit,
-            redact=_public(request),
         )
 
 
 @api.get("/jobs/{job_id}")
-async def get_job(request: Request, engine: Engine, job_id: JobId) -> JobOut:
+async def get_job(engine: Engine, job_id: JobId) -> JobOut:
     async with engine.connect() as conn:
-        job = await queries.get_job(conn, job_id, redact=_public(request))
+        job = await queries.get_job(conn, job_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "job not found")
     return job
@@ -163,36 +176,33 @@ async def get_live(feed: Feed) -> Response:
 
     Computed at most once a second however many clients ask.
     """
-    return Response(await feed.current(), media_type="application/json")
+    try:
+        snapshot = await feed.current()
+    except (OSError, DBAPIError, asyncpg.PostgresError, asyncpg.InterfaceError) as exc:
+        # SQLAlchemy 2.0 passes asyncpg's errors from connecting through unwrapped.
+        cause = exc.orig if isinstance(exc, DBAPIError) else exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, f"database unavailable: {cause}"
+        ) from exc
+    return Response(snapshot, media_type="application/json")
 
 
-@api.get("/stream")
-async def stream(request: Request, feed: Feed) -> StreamingResponse:
+@api.get("/stream", response_class=EventSourceResponse)
+async def stream(feed: LiveSlot) -> AsyncIterable[ServerSentEvent]:
     """The same snapshots pushed as server-sent events, once a second."""
-
-    async def events() -> AsyncIterator[bytes]:
-        subscription = feed.subscribe()
-        try:
-            try:
-                first = await anext(subscription)
-            except TooManySubscribers:
-                # Lost a race for the last slot after the check below: ask the browser to
-                # come back later (it then gets the 503 and falls back to polling).
-                yield b"retry: 15000\n\n"
-                return
-            yield b": keep-alive\n\n" if first is None else b"data: " + first + b"\n\n"
-            async for payload in subscription:
-                yield b": keep-alive\n\n" if payload is None else b"data: " + payload + b"\n\n"
-        finally:
-            await subscription.aclose()
-
-    if feed.subscribers >= feed.max_subscribers:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "too many live viewers")
-    return StreamingResponse(
-        events(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    subscription = feed.subscribe()
+    try:
+        async for payload in subscription:
+            if payload is None:
+                yield ServerSentEvent(comment="keep-alive")
+            else:
+                yield ServerSentEvent(raw_data=payload.decode())
+    except TooManySubscribers:
+        # Lost a race for the last slot after the check in _live_slot: ask the browser
+        # to come back later (it then gets the 503 and falls back to polling).
+        yield ServerSentEvent(retry=15000)
+    finally:
+        await subscription.aclose()
 
 
 @actions.post("/jobs/{job_id}/requeue", dependencies=[Depends(_require_action_header)])
@@ -229,38 +239,21 @@ def create_app(
     username: str | None = None,
     password: str | None = None,
     read_only: bool | None = None,
-    banner: str | None = None,
-    public: bool | None = None,
-    read_only_dsn: str | None = None,
 ) -> FastAPI:
     """Build the admin application.
 
     Credentials default to ``PGQUEUE_ADMIN_USERNAME``/``PGQUEUE_ADMIN_PASSWORD``;
     when neither is set the admin is unauthenticated (fine behind a VPN or
-    in the local demo, not on the open internet).
+    locally, not on the open internet).
 
     ``read_only`` (default: ``PGQUEUE_ADMIN_READ_ONLY``) leaves out every
-    endpoint that changes state, so the dashboard can be shown to the public.
-    A read-only app also hides what only an operator needs: job errors are cut to
-    their last line with absolute paths removed, and workers are shown under a
-    short stable label instead of hostname and pid.
-    ``read_only_dsn`` (default: ``PGQUEUE_READONLY_DSN``) is used instead of ``dsn``
-    for a read-only app, so the public engine can connect as a role that can only SELECT.
-    ``banner`` is an optional line of text shown at the top of the dashboard.
-
-    ``public`` (default: ``PGQUEUE_ADMIN_PUBLIC``) is for an instance shown to anyone on
-    the internet: ``/metrics`` (worker ids, queue names, failure counts) and the API docs
-    (``/docs``, ``/redoc``, ``/openapi.json``) are not served at all. The dashboard and its
-    ``/api`` endpoints, which the page itself needs, stay.
+    endpoint that changes state, for a dashboard that people outside the on-call
+    rota can look at. Combine it with a ``dsn`` whose role can only SELECT.
     """
     username = username or os.environ.get("PGQUEUE_ADMIN_USERNAME")
     password = password or os.environ.get("PGQUEUE_ADMIN_PASSWORD")
     if read_only is None:
         read_only = os.environ.get("PGQUEUE_ADMIN_READ_ONLY", "").lower() in ("1", "true", "yes")
-    if public is None:
-        public = os.environ.get("PGQUEUE_ADMIN_PUBLIC", "").lower() in ("1", "true", "yes")
-    if read_only:
-        dsn = read_only_dsn or os.environ.get("PGQUEUE_READONLY_DSN") or dsn
     engine = create_async_engine(sqlalchemy_url(dsn), pool_size=5, pool_pre_ping=True)
     feed = LiveFeed(engine, read_only=read_only)
 
@@ -270,14 +263,7 @@ def create_app(
         await feed.close()
         await engine.dispose()
 
-    app = FastAPI(
-        title="pgqueue admin",
-        version=__version__,
-        lifespan=lifespan,
-        docs_url=None if public else "/docs",
-        redoc_url=None if public else "/redoc",
-        openapi_url=None if public else "/openapi.json",
-    )
+    app = FastAPI(title="pgqueue admin", version=__version__, lifespan=lifespan)
     app.state.engine = engine
     app.state.feed = feed
     app.state.read_only = read_only
@@ -286,6 +272,7 @@ def create_app(
     if not read_only:
         app.include_router(actions)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    assets = _asset_versions("dashboard.css", "dashboard.js")
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon() -> FileResponse:
@@ -301,21 +288,19 @@ def create_app(
         return templates.TemplateResponse(
             request,
             "dashboard.html",
-            {"version": __version__, "read_only": read_only, "banner": banner},
+            {"version": __version__, "read_only": read_only, "assets": assets},
         )
 
-    if not public:
-
-        @app.get(
-            "/metrics",
-            include_in_schema=False,
-            dependencies=[Depends(_authenticate)],
-            response_class=PlainTextResponse,
-        )
-        async def metrics() -> PlainTextResponse:
-            async with engine.connect() as conn:
-                body = await render_metrics(conn, redact=read_only)
-            return PlainTextResponse(body, media_type=CONTENT_TYPE_LATEST)
+    @app.get(
+        "/metrics",
+        include_in_schema=False,
+        dependencies=[Depends(_authenticate)],
+        response_class=PlainTextResponse,
+    )
+    async def metrics() -> PlainTextResponse:
+        async with engine.connect() as conn:
+            body = await render_metrics(conn)
+        return PlainTextResponse(body, media_type=CONTENT_TYPE_LATEST)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:
