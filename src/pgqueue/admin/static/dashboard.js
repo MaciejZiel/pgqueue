@@ -6,7 +6,6 @@
   const PROBLEMS_EVERY = 4; // refresh the problems table every Nth snapshot
   const FEED_ITEMS = 10;
   const RENDER_MS = 1500; // the board is redrawn at most this often, however fast snapshots come
-  const MARKS_MAX = 36; // waiting jobs drawn per queue, one line; the rest is a number
   const SLOTS_MAX = 16; // slots drawn per worker
   const LINGER_MS = 2500; // a job that left its slot stays there this long, saying how it ended
   const FADE_MS = 400;
@@ -24,6 +23,7 @@
     problemCount: null,
     problemsAt: -PROBLEMS_EVERY, // tick of the last problems refresh; the first snapshot loads it
     problemsRequest: 0, // only the latest problems response is drawn
+    problemsTabChanged: false, // the next empty problems response may shrink the list
     drawerJob: null,
     drawerReturn: null,
     lastAt: null,
@@ -248,42 +248,24 @@
   }
 
 
-  /* Queues lane: waiting jobs as marks, oldest nearest the workers. Every row keeps its height. */
-
-  function setMarks(box, shown, retrying, extra) {
-    const marks = box.getElementsByClassName("mark");
-    let more = box.querySelector(".more");
-    while (marks.length < shown) box.insertBefore(el("i", { class: "mark" }), more);
-    while (marks.length > shown) marks[marks.length - 1].remove();
-    for (let i = 0; i < marks.length; i++) marks[i].classList.toggle("retrying", i >= shown - retrying);
-    if (extra > 0) {
-      if (!more) { more = el("span", { class: "more" }); box.append(more); }
-      setCell(more, `+${fmt.format(extra)}`);
-    } else if (more) more.remove();
-  }
+  /* Queues lane: one row per queue, each row keeps its height. */
 
   function renderQueues(data) {
     keyed($("queues"), data.queues, (q) => q.queue, (q) => {
-      const row = el("tr", { class: "has-marks" },
+      return el("tr", {},
         el("th", { scope: "row" }, q.queue),
-        el("td", { class: "num waiting" }),
+        el("td", { class: "num waiting" }, el("span", { class: "n" }), el("span", { class: "of" })),
         el("td", { class: "num wait" }),
         el("td", { class: "num stopped" }));
-      // The marks row repeats the counts as a picture; the retrying count is said in words.
-      const marks = el("tr", { class: "row" }, el("td", { class: "marks-cell", colspan: 4 },
-        el("div", { class: "marks-line" }, el("span", { class: "of" }), el("span", { class: "marks", "aria-hidden": "true" }))));
-      return [row, marks];
-    }, ([row, marks], q) => {
+    }, ([row], q) => {
       const waiting = q.counts.queued + q.counts.retrying;
       const stopped = q.counts.dead + q.counts.failed;
       const cells = row.cells;
       cells[1].classList.toggle("zero", waiting === 0);
-      setCell(cells[1], fmt.format(waiting));
-      setCell(marks.querySelector(".of"), q.counts.retrying ? `${fmt.format(q.counts.retrying)} retrying` : "");
+      setCell(cells[1].firstChild, fmt.format(waiting));
+      setCell(cells[1].lastChild, q.counts.retrying ? `${fmt.format(q.counts.retrying)} retrying` : "");
       setCell(cells[2], seconds(q.lag_seconds), `num wait${q.lag_seconds === 0 ? " zero" : ""}`);
       setCell(cells[3], fmt.format(stopped), `num stopped ${stopped === 0 ? "zero" : "failed"}`);
-      const shown = Math.min(waiting, MARKS_MAX);
-      setMarks(marks.querySelector(".marks"), shown, Math.min(q.counts.retrying, shown), waiting - shown);
     }, ["No jobs yet. Jobs show up here once something calls ", el("code", {}, "enqueue()"), "."]);
   }
 
@@ -339,7 +321,7 @@
       class: "strip",
       "data-focus-key": `job-${job.id}`,
       onclick: (event) => openJob(job.id, event.currentTarget),
-    }, el("span", { class: "sid" }, `#${job.id}`), att, el("span", { class: "task" }, job.task), tag,
+    }, el("span", { class: "sid" }, `#${job.id}`), att, el("span", { class: "task", title: job.task }, job.task), tag,
     el("span", { class: "lease", "aria-hidden": "true" }, el("span", { class: "bar" }, fill), left));
     return { button, att, tag, fill, left, job, lease: 30, shown: null, leftText: "", level: "", ended: null };
   }
@@ -652,6 +634,12 @@
       const action = tr.querySelector(".act button");
       if (action) action.disabled = false;
     }, `No ${state.problemStatus} jobs.`);
+    // The list opens to its full height once it has rows and keeps it until another tab is
+    // chosen, so jobs coming and going never resize it.
+    const wrap = $("problems").closest(".table-wrap");
+    if (page.jobs.length) wrap.classList.add("filled");
+    else if (state.problemsTabChanged) wrap.classList.remove("filled");
+    state.problemsTabChanged = false;
   }
 
 
@@ -838,6 +826,7 @@
   const tabs = [...document.querySelectorAll(".tabs [role=tab]")];
 
   function selectTab(tab) {
+    state.problemsTabChanged = state.problemStatus !== tab.dataset.status;
     state.problemStatus = tab.dataset.status;
     for (const t of tabs) {
       const selected = t === tab;
@@ -889,7 +878,10 @@
     lastWidth = window.innerWidth;
     clearTimeout(resizeTimer);
     // The layout changed: let the workers lane find its height again.
-    resizeTimer = setTimeout(() => { state.baysHeight = 0; if (state.last) renderWorkers(state.last); }, 200);
+    resizeTimer = setTimeout(() => {
+      state.baysHeight = 0;
+      if (state.last) renderWorkers(state.last);
+    }, 200);
   });
   document.addEventListener("visibilitychange", () => {
     if (state.paused) return;

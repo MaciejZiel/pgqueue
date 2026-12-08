@@ -278,8 +278,7 @@ main {
   transform: rotate(45deg);
 }
 
-/* Queues lane: one row per queue, its waiting jobs drawn as marks lined up towards the
-   workers (oldest nearest the gate). */
+/* Queues lane: one row per queue. */
 
 table { width: 100%; border-collapse: collapse; }
 th {
@@ -303,29 +302,11 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
 
 .queues th:first-child, .queues td:first-child, .queues tbody th { padding-left: 0; }
 .queues th:last-child, .queues td:last-child { padding-right: 0; }
-.queues tbody th { padding-top: var(--space-3); padding-bottom: var(--space-3); border-bottom: 1px solid var(--rule-soft); font: 400 var(--fs-meta) var(--mono); text-align: left; vertical-align: top; }
-.queues tbody td { padding-top: var(--space-3); padding-bottom: var(--space-3); vertical-align: top; }
+.queues tbody th { padding-top: var(--space-3); padding-bottom: var(--space-2); border-bottom: 1px solid var(--rule-soft); font: 400 var(--fs-meta) var(--mono); text-align: left; vertical-align: top; }
+.queues tbody td { padding-top: var(--space-3); padding-bottom: var(--space-2); vertical-align: top; }
+.queues .waiting .n { display: block; }
+.queues .waiting .of { display: block; height: 1.45em; color: var(--retrying-text); font-size: var(--fs-meta); font-weight: 400; }
 .queues .waiting { font-weight: 700; }
-.marks-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); height: 18px; }
-.marks-line .of { flex: none; color: var(--retrying-text); font-size: var(--fs-meta); }
-.queues tr.row td.marks-cell { padding: 0 0 var(--space-2); border-bottom: 1px solid var(--rule-soft); }
-.queues tr.has-marks th, .queues tr.has-marks td { border-bottom: 0; padding-bottom: var(--space-1); }
-
-.marks {
-  display: flex;
-  flex-direction: row-reverse;
-  gap: 3px;
-  height: 14px;
-  overflow: hidden;
-}
-.mark {
-  width: 4px;
-  height: 14px;
-  border-radius: 1px;
-  background: var(--queued);
-}
-.mark.retrying { background: transparent; box-shadow: inset 0 0 0 1.5px var(--retrying); }
-.marks .more { align-self: center; margin-right: var(--space-1); color: var(--ink-2); font-size: var(--fs-meta); }
 
 /* Workers lane: a dark bay per worker, a paper strip per running job. */
 
@@ -369,7 +350,9 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
 .bay-foot .failed { color: color-mix(in srgb, var(--stopped) 70%, var(--bay-ink)); }
 
 .slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
-.slot { min-width: 0; height: 58px; border-radius: 2px; }
+.slot { min-width: 0; height: 64px; border-radius: 2px; }
+/* A free slot is drawn faintly, so an idle bay reads as capacity, not a hole. */
+.slot:empty { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bay-ink) 12%, transparent); }
 
 .strip {
   display: grid;
@@ -395,7 +378,7 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
 .strip .sid { font: 700 0.9375rem / 1.1 var(--display); font-stretch: 80%; }
 .strip .att { color: var(--paper-ink-2); font-size: 0.75rem; line-height: 1.5; }
 .strip .att.again { color: var(--retrying-text); font-weight: 700; }
-.strip .task { grid-column: 1 / -1; overflow: hidden; font: 0.75rem / 1.35 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.strip .task { grid-column: 1 / -1; overflow: hidden; padding-bottom: 2px; font: 0.75rem / 1.5 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .strip .lease { grid-column: 1 / -1; align-self: end; display: flex; align-items: center; gap: var(--space-2); padding-bottom: 5px; }
 .strip .bar { flex: 1; height: 4px; overflow: hidden; background: color-mix(in srgb, var(--paper-ink) 14%, transparent); }
 .strip .fill { display: block; height: 100%; background: var(--paper-ink); transform-origin: left; transition: background-color 200ms ease; }
@@ -495,8 +478,10 @@ td.num.failed { color: var(--stopped-text); font-weight: 700; }
 .bulk button { flex: none; }
 
 .table-wrap { position: relative; overflow-x: auto; }
-/* The problems list has a fixed height and scrolls inside, so the page below never moves. */
-.problems .table-wrap { height: 340px; overflow-y: auto; overscroll-behavior: contain; }
+/* The problems list has a fixed height and scrolls inside, so the page below never moves.
+   Until a tab has listed a job, the box holds only its message and is shorter. */
+.problems .table-wrap { height: 150px; overflow-y: auto; overscroll-behavior: contain; }
+.problems .table-wrap.filled { height: 272px; }
 .problems thead th { position: sticky; top: 0; z-index: 1; background: var(--ground); }
 .problems th:first-child, .problems td:first-child { padding-left: 0; }
 .problems td { padding-top: var(--space-2); padding-bottom: var(--space-2); }
@@ -702,7 +687,7 @@ pre.error { color: #8e1a1f; }
   .verdict { height: calc(3 * 1.25 * 1.25rem); font-size: 1.25rem; }
   .bay-name .host { display: none; }
   .lane-head { height: auto; min-height: 52px; }
-  .problems .table-wrap { height: 440px; }
+  .problems .table-wrap.filled { height: 320px; }
   .problems, .lower { margin-top: var(--space-6); }
   .feed { min-height: calc(10 * 72px); }
   .feed li { grid-template-columns: 6.5em minmax(0, 1fr); height: 72px; }
