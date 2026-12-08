@@ -77,12 +77,16 @@ class Client:
         }
         sent = False
         response = Response(status=0, headers={})
+        finished = asyncio.Event()
 
         async def receive() -> Message:
             nonlocal sent
             if not sent:
                 sent = True
                 return {"type": "http.request", "body": body, "more_body": False}
+            # Like a real client, stay connected until the response is complete: older Starlette
+            # watches for a disconnect while it streams a file and stops sending when it sees one.
+            await finished.wait()
             return {"type": "http.disconnect"}
 
         async def send(message: Message) -> None:
@@ -92,7 +96,10 @@ class Client:
             elif message["type"] == "http.response.body":
                 response.body += message.get("body", b"")
 
-        await self.app(scope, receive, send)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            finished.set()
         return response
 
 
